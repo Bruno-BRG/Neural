@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neural</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1 id="title">Neural</h1>
+    <span id="state" class="state" role="status">Conectando…</span>
+  </div>
+  <div class="segmented" role="group" aria-label="Modo de visualização">
+    <button type="button" data-mode="train" aria-pressed="true">Treino</button>
+    <button type="button" data-mode="infer" aria-pressed="false">Inferência</button>
+  </div>
+  <dl class="facts" id="facts"></dl>
+  <div class="controls">
+    <button type="button" id="pause" class="primary">Pausar</button>
+    <button type="button" id="step">Avançar 1 passo</button>
+    <label>Velocidade
+      <select id="speed">
+        <option value="0">Máxima</option>
+        <option value="0.2">5 passos/s</option>
+        <option value="1">1 passo/s</option>
+        <option value="3">1 passo a cada 3 s</option>
+      </select>
+    </label>
+  </div>
+</header>
+<p id="banner" class="banner" role="alert" hidden></p>
+<section class="pipeline" id="pipeline" aria-label="Etapas do passo"></section>
+<main>
+  <section class="panel graph-panel" aria-label="Grafo do modelo">
+    <div class="panel-head"><h2>Modelo</h2><span id="graph-info" class="muted"></span></div>
+    <div class="graph-scroll"><div id="graph"></div></div>
+  </section>
+  <section class="panel detail" id="detail" aria-label="Detalhes da camada"></section>
+  <aside>
+    <section class="panel" id="playground" hidden>
+      <div class="panel-head"><h2>Testar o modelo</h2></div>
+      <div id="draw-area">
+        <canvas id="draw" aria-label="Área de desenho"></canvas>
+        <p class="muted" id="draw-help">Desenhe um dígito com o mouse ou com o dedo.</p>
+      </div>
+      <div class="row">
+        <button type="button" id="clear">Limpar</button>
+        <button type="button" id="sample">Amostra aleatória</button>
+      </div>
+      <p id="play-error" class="error" role="alert" hidden></p>
+    </section>
+    <section class="panel" id="prediction" hidden>
+      <div class="panel-head"><h2>Previsão</h2><span class="muted" id="pred-note"></span></div>
+      <div id="pred-bars"></div>
+    </section>
+    <section class="panel" id="metrics">
+      <div class="panel-head"><h2>Métricas</h2></div>
+      <div id="metric-charts"><p class="muted">Use <code>w.log(loss=loss)</code> no treino para ver as métricas aqui.</p></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Comparar camadas</h2>
+        <select id="compare" aria-label="Medida para comparar"></select></div>
+      <div id="compare-rows"></div>
+    </section>
+  </aside>
+</main>
+<footer class="timeline">
+  <button type="button" id="live" class="primary" aria-pressed="true">Ao vivo</button>
+  <button type="button" id="prev" aria-label="Quadro anterior">←</button>
+  <button type="button" id="next" aria-label="Próximo quadro">→</button>
+  <input type="range" id="scrub" min="0" max="0" value="0" aria-label="Linha do tempo">
+  <span id="frame-label" class="muted"></span>
+  <button type="button" id="replay">Animar o fluxo</button>
+</footer>
+<div id="tip" role="tooltip" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

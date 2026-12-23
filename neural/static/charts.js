@@ -26,7 +26,7 @@ export function num(v) {
   return v.toLocaleString("pt-BR", { maximumFractionDigits: a >= 100 ? 0 : a >= 10 ? 1 : a >= 1 ? 2 : 4 });
 }
 export const int = (v) => Math.round(v).toLocaleString("pt-BR");
-export const ms = (v) => (v == null ? "–" : `${num(v)} ms`);
+export const ms = (v) => (v == null ? "–" : v > 0 && v < .01 ? "<0,01 ms" : `${v < 1 ? v.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) : num(v)} ms`);
 export function bytes(v) {
   for (const u of ["B", "KB", "MB", "GB"]) {
     if (v < 1024 || u === "GB") return `${num(v)} ${u}`;
@@ -46,7 +46,7 @@ export function showTip(e, value, label) {
 export const hideTip = () => { tip.hidden = true; };
 
 // ---------- cores ----------
-const dark = matchMedia("(prefers-color-scheme: dark)");
+const root = document.documentElement, themed = [];
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 function ramp(stops) {
   const c = stops.map(rgb), out = new Uint8Array(256 * 3);
@@ -58,12 +58,18 @@ function ramp(stops) {
 }
 let luts;
 function setLuts() {
-  luts = dark.matches
-    ? { seq: ramp(["#242424", "#0f4a96", "#338ced", "#cce3fd"]), div: ramp(["#ffb3b3", "#dc3c3d", "#383838", "#338ced", "#cce3fd"]) }
-    : { seq: ramp(["#eef4fb", "#9dc8f7", "#257de0", "#0e3d7e"]), div: ramp(["#7e1415", "#ec4647", "#efefef", "#338ced", "#0e3d7e"]) };
+  luts = root.dataset.theme === "dark"
+    ? { seq: ramp(["#22272c", "#0f4a96", "#338ced", "#cce3fd"]), div: ramp(["#ffb3b3", "#dc3c3d", "#383d42", "#338ced", "#cce3fd"]) }
+    : { seq: ramp(["#eef4fb", "#9dc8f7", "#257de0", "#0e3d7e"]), div: ramp(["#7e1415", "#ec4647", "#e4e6e8", "#338ced", "#0e3d7e"]) };
 }
 setLuts();
-export function onTheme(fn) { dark.addEventListener("change", () => { setLuts(); fn(); }); }
+export function onTheme(fn) { themed.push(fn); }
+function setTheme(name) { root.dataset.theme = name; setLuts(); themed.forEach((fn) => fn()); }
+export function toggleTheme() {
+  const name = root.dataset.theme === "dark" ? "light" : "dark";
+  try { localStorage.neuralTheme = name; } catch { /* sem armazenamento, vale só nesta visita */ }
+  setTheme(name);
+}
 
 // Cor de um valor entre -1 e 1.
 export function divColor(v) {
@@ -75,6 +81,12 @@ const cache = new WeakMap();
 function pixels(m) {
   if (!cache.has(m)) cache.set(m, Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0)));
   return cache.get(m);
+}
+// Mapas como números de -1 a 1, para a placa de vídeo.
+export function signed(m) {
+  const px = pixels(m), out = new Float32Array(m.w * m.h * m.n);
+  for (let i = 0; i < Math.min(out.length, m.count); i++) out[i] = m.lo < 0 ? px[i] / 127.5 - 1 : px[i] / 255;
+  return out;
 }
 export function paint(canvas, m, k = 0) {
   const px = pixels(m), lut = m.lo < 0 ? luts.div : luts.seq, size = m.w * m.h;
@@ -218,8 +230,9 @@ export function lineChart(name) {
     const a = s("text", { x: L, y: H + 15 }), b = s("text", { x: W - 8, y: H + 15, "text-anchor": "end" });
     a.textContent = x1 > x0 ? `passo ${int(x0)}` : ""; b.textContent = int(x1);
     const end = pts.at(-1);
+    const d = pts.map((p, i) => `${i ? "L" : "M"}${geo.x(p[0]).toFixed(1)} ${geo.y(p[1]).toFixed(1)}`).join("");
     svg.replaceChildren(...nodes, a, b,
-      s("path", { class: "line", d: pts.map((p, i) => `${i ? "L" : "M"}${geo.x(p[0]).toFixed(1)} ${geo.y(p[1]).toFixed(1)}`).join("") }),
+      s("path", { class: "area", d: `${d}V${H}H${geo.x(x0).toFixed(1)}Z` }), s("path", { class: "line", d }),
       s("circle", { class: "dot", r: 5, cx: geo.x(end[0]), cy: geo.y(end[1]) }), cross, dot);
   } };
 }

@@ -1,5 +1,6 @@
 // Teia: cada neurônio é um ponto; cada ligação é uma linha com o valor real.
 import { divColor, h, hideTip, int, num, paint, showTip } from "./charts.js";
+import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
 const KIND = {
@@ -7,21 +8,84 @@ const KIND = {
   value: "peso do caminho de valor da atenção", embedding: "valor da tabela", identity: "passagem direta",
 };
 
-export function createWeb() {
-  const canvas = $("web-canvas"), ctx = canvas.getContext("2d");
-  let data = null, graph = "", message = "", cols = [], byId = new Map(), nodeCol = new Map();
-  let view = { x: 0, y: 0, k: 1 }, focus = null, active = null, backward = false, queued = false, size = "";
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const ease = (t) => 1 - (1 - t) ** 3;
+const mix = (a, b, t) => a + (b - a) * t;
+const STEP = 64; // largura mínima de uma coluna
+const MORPH = 950, FADE = 240, GROW = 520, RIPPLE = 750; // ms
+const HOME = { yaw: .62, pitch: .26 }; // câmera da vista 3D
+const LIGHT = { ink: "#eef3fb", soft: "#94a3bb" }; // textos sobre o palco escuro
+const COLORS = { blue: [.2, .55, 1], orange: [1, .42, .07] };
+const fixed = new URLSearchParams(location.search).get("q") === "max"; // ?q=max: nunca reduz a resolução
 
-  const layout = () => $("web-layout").value;
-  const measure = () => $("web-measure").value;
-  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+// Com WebGL2, scene.js desenha a rede e o canvas de cima mostra só textos e anéis.
+// Sem WebGL2, três camadas 2D: linhas, fluxo animado e neurônios.
+export function createWeb({ onFocus, onOpen }) {
+  const canvas = $("web-canvas"), nodesCtx = canvas.getContext("2d");
+  const linksCtx = $("web-links").getContext("2d"), fxCtx = $("web-fx").getContext("2d");
+  let data = null, graph = "", message = "", cols = [], byId = new Map(), nodeCol = new Map();
+  let view = { x: 0, y: 0, k: 1 }, focus = null, hover = null, queued = 0, size = "";
+  let tokens = {}, morphStart = -1e9, valueStart = -1e9, visible = true, glide = null;
+
+  let cam = { yaw: 0, pitch: 0 }, camFrom = cam, camTo = cam, turn = 0, turnFrom = 0, sway = 0, wave = null, lastPick = "", growStart = -1e9;
+  let framed = true; // a câmera mantém a rede inteira no quadro até a pessoa mover ou aproximar
+  let drag = null, quality = 1, slow = 0, lastFrame = 0, ripples = [], floor = null;
+  let scene = createScene($("web-gl"), () => { scene = null; plain(); size = ""; draw(); });
+  function plain() { // sem WebGL2 não há vista 3D
+    $("web").classList.remove("gl");
+    const [space, columns] = $("web-layout").children;
+    space.hidden = true; $("web-layout").classList.remove("three");
+    if (space.getAttribute("aria-pressed") === "true") { space.setAttribute("aria-pressed", false); columns.setAttribute("aria-pressed", true); }
+  }
+  if (scene) $("web").classList.add("gl"); else plain();
+
+  const choice = (id) => $(id).querySelector('[aria-pressed="true"]').value;
+  const layout = () => choice("web-layout"), measure = () => choice("web-measure");
+  function readTokens() {
+    const style = getComputedStyle(document.documentElement);
+    for (const k of ["ink", "ink-2", "axis", "surface", "grid", "blue", "neg", "orange"]) tokens[k] = style.getPropertyValue(`--${k}`).trim();
+  }
   const unitName = (c, i) => int(c.index ? c.index[i] : i);
   const label = (c) => (c.type === "Entrada" || c.id === c.type ? c.type : `${c.type} ${c.id}`);
 
+  // ---------- câmera ----------
+  const dist = () => Math.max(1300, (floor?.span ?? 0) * 1.5);
+  // Um ponto da rede na tela: x, y, escala e distância. Igual à função project de scene.js.
+  function project(x, y, z = 0, c = cam, v = view) {
+    const W = canvas.clientWidth / 2, H = canvas.clientHeight / 2, yaw = c.yaw + (c === cam ? sway * turn : 0), D = dist();
+    x -= W; y -= H;
+    const x1 = x * Math.cos(yaw) + z * Math.sin(yaw), z1 = -x * Math.sin(yaw) + z * Math.cos(yaw);
+    const y2 = y * Math.cos(c.pitch) + z1 * Math.sin(c.pitch), z2 = -y * Math.sin(c.pitch) + z1 * Math.cos(c.pitch), s = D / Math.max(D * .16, D - z2);
+    return [(W + x1 * s) * v.k + v.x, (H + y2 * s) * v.k + v.y, s * v.k, z2];
+  }
+
   // ---------- posições ----------
+  // Cada camada é uma placa. A entrada fica na frente e a saída fica no fundo.
+  function placeSpace(W, H, rows) {
+    const depth = rows.length, span = depth > 1 ? Math.max(W * 1.02, (depth - 1) * 100) : 0, gapX = span / Math.max(1, depth - 1);
+    const S = Math.min(H * .78, Math.max(150, gapX * 1.22));
+    let low = 0;
+    rows.forEach((group, d) => group.forEach((c, g) => {
+      const room = S / group.length - (group.length > 1 ? 24 : 0), line = c.names && c.n <= 16;
+      const per = line ? 1 : c.n === 784 ? 28 : Math.ceil(Math.sqrt(c.n)), rowsN = Math.ceil(c.n / per);
+      const gap = Math.min(c.images ? (c.n === 1 ? 210 : 104) : line ? 44 : 40, (line ? H * .84 : room) / Math.max(per, rowsN));
+      const x = W / 2 - span / 2 + d * gapX, cy = H / 2 + (g - (group.length - 1) / 2) * (S / group.length);
+      c.r = Math.max(1, c.images ? gap * .45 : Math.min(line ? 15 : 13, gap * .37)); c.ring = 0;
+      c.x = []; c.y = []; c.z = [];
+      for (let i = 0; i < c.n; i++) { c.x.push(x); c.y.push(cy + (Math.floor(i / per) - (rowsN - 1) / 2) * gap); c.z.push(((i % per) - (per - 1) / 2) * gap); }
+      c.per = per; c.cx = x; c.cy = cy - ((rowsN - 1) / 2) * gap - c.r - 14; c.wide = gapX || W;
+      low = Math.max(low, cy + (rowsN / 2) * gap);
+    }));
+    floor = { x: W / 2, y: low + 34, span };
+  }
   function place(W, H) {
+    placeAll(W, H);
+    for (const c of cols) if (layout() !== "space") c.z = new Array(c.n).fill(0);
+  }
+  function placeAll(W, H) {
     const depth = Math.max(...cols.map((c) => c.depth)) + 1, rows = Array.from({ length: depth }, () => []);
     cols.forEach((c) => rows[c.depth].push(c));
+    if (layout() === "space") return placeSpace(W, H, rows);
     if (layout() === "radial") {
       const cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - 24;
       rows.forEach((group, d) => {
@@ -41,7 +105,7 @@ export function createWeb() {
       });
       return;
     }
-    const top = 44, room = H - top - 14, step = Math.max(130, W / depth);
+    const top = 44, room = H - top - 14, step = Math.max(STEP, W / depth);
     rows.forEach((group, d) => {
       const slot = room / group.length;
       group.forEach((c, g) => {
@@ -55,20 +119,45 @@ export function createWeb() {
         const x0 = (d + .5) * step - ((per - 1) * gap) / 2, y0 = top + g * slot + (group.length > 1 ? 26 : 0) + (usable - (lines - 1) * gap) / 2;
         c.x = []; c.y = [];
         for (let i = 0; i < c.n; i++) { c.x.push(x0 + (i % per) * gap); c.y.push(y0 + Math.floor(i / per) * gap); }
-        c.cx = (d + .5) * step; c.cy = group.length > 1 ? top + g * slot + 8 : 16;
+        c.wide = step; c.cx = (d + .5) * step; c.cy = group.length > 1 ? top + g * slot + 8 : 16;
       });
     });
   }
 
-  function fit() { view = { x: 0, y: 0, k: 1 }; size = ""; draw(); }
 
   // ---------- desenho ----------
-  function draw() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; render(); }); } }
+  // 1: só os neurônios. 2: neurônios e linhas.
+  function draw(level = 2) {
+    if (!queued) requestAnimationFrame(() => { const l = queued; queued = 0; if (visible) render(l); });
+    queued = Math.max(queued, level);
+  }
+  const lit = () => hover ?? focus;
+  function prepare(ctx) {
+    const el = ctx.canvas, W = canvas.clientWidth, H = canvas.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
+    const w = Math.round(W * dpr), hh = Math.round(H * dpr);
+    if (el.width !== w || el.height !== hh) { el.width = w; el.height = hh; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H); ctx.globalAlpha = 1;
+    ctx.translate(view.x, view.y); ctx.scale(view.k, view.k); ctx.lineCap = "round";
+  }
+  // Ponto de uma ligação, com f de 0 (origem) a 1 (destino).
+  const skips = (a, b) => layout() === "columns" && b.depth - a.depth > 1;
+  function bend(a, b, x0, y0, x1, y1) {
+    const mx = (x1 - x0) / 3;
+    return [x0 + mx, x1 - mx, Math.max(y0, y1) + 70 * (b.depth - a.depth) ** .5];
+  }
+  function point(a, b, i, j, f) {
+    const x0 = a.x[i], y0 = a.y[i], x1 = b.x[j], y1 = b.y[j];
+    if (!skips(a, b)) return [mix(x0, x1, f), mix(y0, y1, f)];
+    const [cx0, cx1, dip] = bend(a, b, x0, y0, x1, y1), g = 1 - f;
+    const p = (p0, p1, p2, p3) => g ** 3 * p0 + 3 * g * g * f * p1 + 3 * g * f * f * p2 + f ** 3 * p3;
+    return [p(x0, cx0, cx1, x1), p(y0, dip, dip, y1)];
+  }
   function chosenLinks(link) {
     const m = link[measure()], n = link.a.length;
-    if (focus && [link.from, link.to].includes(focus.id)) {
-      const side = link.to === focus.id ? link.b : link.a, out = [];
-      for (let i = 0; i < n; i++) if (side[i] === focus.unit) out.push(i);
+    const pick = lit();
+    if (pick?.unit != null && [link.from, link.to].includes(pick.id)) {
+      const side = link.to === pick.id ? link.b : link.a, out = [];
+      for (let i = 0; i < n; i++) if (side[i] === pick.unit) out.push(i);
       return out;
     }
     if (!m) return Array.from({ length: n }, (_, i) => i);
@@ -78,141 +167,388 @@ export function createWeb() {
     return link.order[measure()].slice(0, Math.ceil(p === 0 ? 0 : Math.exp(Math.log(10) * (1 - p) + Math.log(Math.max(10, n)) * p)));
   }
 
-  function render() {
-    const W = canvas.clientWidth, H = canvas.clientHeight, dpr = devicePixelRatio || 1;
-    if (!W) return;
-    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
-    const ink = css("--ink"), ink2 = css("--ink-2"), axis = css("--axis"), surface = css("--surface");
-    const blue = css("--blue"), red = "#dc3c3d", font = "system-ui, sans-serif";
-    if (!data) { ctx.fillStyle = ink2; ctx.font = `13px ${font}`; ctx.fillText(message, 4, 20); return; }
+  function render(level) {
+    const W = canvas.clientWidth, H = canvas.clientHeight, now = performance.now();
+    if (!W || !H) return;
+    readTokens();
+    if (glide) {
+      const t = Math.min(1, (now - glide.start) / glide.ms), e = ease(t);
+      view = Object.fromEntries(["x", "y", "k"].map((k) => [k, mix(glide.from[k], glide.to[k], e)]));
+      if (t === 1) glide = null;
+      level = 2;
+    }
+    if (!data) {
+      for (const c of [linksCtx, fxCtx, nodesCtx]) prepare(c);
+      if (scene) paintScene(W, H, now, 1);
+      nodesCtx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+      nodesCtx.fillStyle = scene ? LIGHT.soft : tokens["ink-2"]; nodesCtx.font = "15px 'Hanken Grotesk', sans-serif"; nodesCtx.textAlign = "center";
+      nodesCtx.fillText(message, W / 2, H / 2);
+      return;
+    }
     const key = [W, H, layout(), graph].join();
-    if (key !== size || cols.some((c) => !c.x)) { size = key; place(W, H); }
-    ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
-    ctx.lineCap = "round";
+    if (key !== size || cols.some((c) => !c.x)) {
+      const before = cols.map((c) => c.x && { x: c.x, y: c.y, z: c.z, r: c.r });
+      const turned = size && size.split(",").slice(2).join() !== key.split(",").slice(2).join();
+      const start = !size || turned || size.split(",")[0] !== String(W);
+      size = key; place(W, H); level = 2;
+      const space = layout() === "space" ? 1 : 0;
+      camFrom = { ...cam }; turnFrom = turn; camTo = space ? { ...HOME } : { yaw: 0, pitch: 0 };
+      const still = !turned || !before.every(Boolean) || reduced.matches;
+      if (still) { if (start || !space) cam = { ...camTo }; turn = space; if (start) view = home(); }
+      else travel(home(), MORPH);
+      if (turned && before.every(Boolean) && !reduced.matches) { // a forma mudou: os neurônios andam até o novo lugar
+        morphStart = now;
+        cols.forEach((c, i) => { c.morph = { from: before[i], to: { x: c.x, y: c.y, z: c.z, r: c.r } }; });
+      } else cols.forEach((c) => { c.morph = null; });
+    }
+    const m = Math.min(1, (now - morphStart) / MORPH), moving = cols.some((c) => c.morph);
+    if (moving) {
+      const e = m < .5 ? 4 * m ** 3 : 1 - (2 - 2 * m) ** 3 / 2; // sai devagar e chega devagar
+      cam = { yaw: mix(camFrom.yaw, camTo.yaw, e), pitch: mix(camFrom.pitch, camTo.pitch, e) }; turn = mix(turnFrom, layout() === "space" ? 1 : 0, e);
+      for (const c of cols) if (c.morph) {
+        const { from, to } = c.morph;
+        c.x = m === 1 ? to.x : to.x.map((x, i) => mix(from.x[i], x, e)); c.y = m === 1 ? to.y : to.y.map((y, i) => mix(from.y[i], y, e)); c.z = m === 1 ? to.z : to.z.map((z, i) => mix(from.z[i], z, e));
+        c.r = mix(from.r, to.r, e);
+        if (m === 1) c.morph = null;
+      }
+      level = 2;
+    }
+    const fade = reduced.matches ? 1 : Math.min(1, (now - valueStart) / FADE);
+    if (scene) {
+      if (level === 2) sync(now);
+      prepare(nodesCtx); nodesCtx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+      paintScene(W, H, now, ease(fade)); overlay(now, moving && m < 1);
+      if (glide || (moving && m < 1)) draw(2); else if (fade < 1 || now - growStart < GROW || ripples.length) draw(1);
+      return;
+    }
+    if (level === 2) renderLinks();
+    renderNodes(ease(fade), moving && m < 1);
+    if (glide || (moving && m < 1)) draw(2); else if (fade < 1) draw(1);
+  }
+
+  // ---------- vista com WebGL2 ----------
+  function sync(now) { // envia posições, valores e ligações para a placa de vídeo
+    const pick = lit(), key = pick ? `${pick.id},${pick.unit}` : "", changed = key !== lastPick;
+    if (changed) { lastPick = key; if (!reduced.matches) growStart = now; }
+    for (const c of cols) {
+      const linked = pick && focusSet(c);
+      const on = Float32Array.from({ length: c.n }, (_, i) => +(!pick || (pick.id === c.id && (pick.unit == null || pick.unit === i)) || linked.has(i)));
+      c.was = changed ? c.on ?? on : c.was?.length === c.n ? c.was : on; c.on = on;
+    }
+    scene.setNodes(cols);
+    let shown = 0, total = 0;
+    const out = [], flat = layout() === "radial";
+    data.links.forEach((link, li) => {
+      const a = byId.get(link.from), b = byId.get(link.to), related = !pick || [a.id, b.id].includes(pick.id);
+      const far = b.depth - a.depth > 1 && !flat, common = { a: a.id, b: b.id, d0: a.depth, d1: b.depth, curve: flat ? 0 : 1, dip: far ? 95 * (b.depth - a.depth) ** .5 : 0, from: +(pick?.id === b.id) };
+      if (link.kind === "group") { // sem peso único por par: uma faixa liga os dois grupos
+        const n = 18, d = new Float32Array(n * 8);
+        for (let i = 0; i < n; i++) {
+          const f = i / (n - 1), p = (c) => [mix(c.x[0], c.x[c.n - 1], f), mix(c.y[0], c.y[c.n - 1], f), mix(c.z[0], c.z[c.n - 1], f)];
+          d.set([...p(a), ...p(b), 0, f], i * 8);
+        }
+        out.push({ ...common, data: d, n, base: related ? 1 : .2, neutral: true, wide: 1, band: Math.max(9, (Math.abs(b.y[b.n - 1] - b.y[0]) + Math.abs(a.y[a.n - 1] - a.y[0])) / n) });
+        return;
+      }
+      total += link.total;
+      if (!related) return;
+      const m = link[measure()], max = m ? link.max[measure()] || 1 : 1, list = chosenLinks(link), d = new Float32Array(list.length * 8);
+      shown += list.length;
+      list.forEach((i, j) => { // as mais fortes por último, por cima
+        const ia = link.a[i], ib = link.b[i];
+        // na vista 3D, a linha encosta na esfera em vez de entrar nela
+        d.set([a.x[ia] + (a.pics ? 0 : a.r * turn), a.y[ia], a.z[ia], b.x[ib] - (b.pics ? 0 : b.r * turn), b.y[ib], b.z[ib], m ? m[i] / max : .4, ((i * 37 + li * 11) % 101) / 101], (list.length - 1 - j) * 8);
+      });
+      out.push({ ...common, data: d, n: list.length, base: Math.min(1, 6 / Math.sqrt(list.length || 1) + .1) * (pick ? 1.25 : 1), neutral: !m, wide: pick ? 1.25 : 1, band: 0 });
+    });
+    scene.setLinks(out);
+    note(shown, total);
+  }
+  function paintScene(W, H, now, k) {
+    const live = !!wave, last = Math.max(0, ...cols.map((c) => c.depth)), dt = now - lastFrame;
+    lastFrame = now;
+    // Em máquinas lentas, menos pontos por quadro em vez de travar.
+    if (live && !fixed && dt < 400) { slow = slow * .94 + dt * .06; if (slow > 42 && quality > .4) { quality *= .8; slow = 20; } }
+    if (live && !drag) sway += (Math.sin(now / 5200) * .13 * turn - sway) * .03;
+    for (const c of cols) c.far = c.x ? project(c.x[0], c.y[0], 0)[3] - c.depth * .001 : 0;
+    const back = wave?.stage === "backward", moving = back || wave?.stage === "forward", beat = wave ? Math.sin(Math.PI * wave.v) : 0, stage = wave?.stage;
+    const color = back || stage === "loss" ? COLORS.orange : COLORS.blue;
+    const flash = (c) => {
+      if (!wave) return 0;
+      if (moving) { const d = (wave.pos - c.depth) * (back ? -1 : 1); return d < 0 ? Math.max(0, 1 + d / .12) : Math.exp(-d * 4.5); }
+      return (stage === "data" && !c.depth) || (stage === "loss" && c.depth === last) || (stage === "optimizer" && c.depth) ? beat : 0;
+    };
+    const x0 = cols.find((c) => !c.depth)?.cx ?? 0, x1 = cols.find((c) => c.depth === last)?.cx ?? 0;
+    scene.draw({ W, H, scale: Math.min(2, devicePixelRatio || 1) * quality, view, cam: { yaw: cam.yaw + sway * turn, pitch: cam.pitch }, dist: dist(), time: reduced.matches ? 0 : (now / 1000) % 2000,
+      cols: data ? cols : [], k, sel: reduced.matches ? 1 : Math.min(1, (now - growStart) / 220), turn: (turn * Math.PI) / 2, grow: reduced.matches ? 2 : ease(Math.min(1, (now - growStart) / GROW)) * 1.13,
+      wave: { pos: wave?.pos, dir: moving ? (back ? -1 : 1) : 0, color, ambient: live ? 1 : 0, pulse: stage === "loss" || stage === "optimizer" ? beat : 0, flash },
+      floor: floor && turn > .02 && data ? { x: floor.x, y: floor.y, w: floor.span * .5 + W * .75, d: H * 1.5, alpha: turn, sweep: moving ? mix(x0, x1, wave.pos / Math.max(1, last)) : null } : null });
+  }
+  function overlay(now, moving) { // textos e anéis, por cima da luz
+    const ctx = nodesCtx, font = "'Hanken Grotesk', sans-serif", kind = layout(), pick = lit();
+    const ring = (c, i, extra, alpha, width) => {
+      const [x, y, s] = project(c.x[i], c.y[i], c.z[i]);
+      ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.beginPath(); ctx.arc(x, y, c.r * s * (c.images ? 1.4 : 1) + extra, 0, 7); ctx.stroke();
+    };
+    ctx.strokeStyle = LIGHT.ink;
+    const p = pick && byId.get(pick.id);
+    if (p && pick.unit != null && pick.unit < p.n) ring(p, pick.unit, 4, 1, 2);
+    ripples = ripples.filter((r) => now - r.start < RIPPLE && byId.get(r.id)?.n > r.unit);
+    for (const r of ripples) for (const lag of [0, .22]) { const t = (now - r.start) / RIPPLE - lag; if (t > 0) ring(byId.get(r.id), r.unit, 4 + ease(Math.min(1, t)) * 90, (1 - Math.min(1, t)) * .7, 2); }
+    if (moving) return;
+    ctx.shadowColor = "#03050c"; ctx.shadowBlur = 6; ctx.textAlign = "center"; ctx.fillStyle = LIGHT.ink;
+    const alpha = (c) => (!pick || pick.id === c.id || c.on?.some(Boolean) ? 1 : .35);
+    if (kind === "radial") {
+      const seen = new Map();
+      for (const c of cols) seen.set(c.depth, [...(seen.get(c.depth) ?? []), c]);
+      ctx.font = `600 13px ${font}`;
+      for (const list of seen.values()) {
+        const [x, y] = project(list[0].cx, list[0].cy - list[0].ring), text = list.map((c) => short(label(c))).join(" · "), w = ctx.measureText(text).width;
+        ctx.globalAlpha = .82; ctx.fillStyle = "#0a0f1e"; ctx.beginPath(); ctx.roundRect(x - w / 2 - 9, y - 11, w + 18, 22, 11); ctx.fill();
+        ctx.globalAlpha = 1; ctx.fillStyle = LIGHT.ink; ctx.fillText(text, x, y + 4.5);
+      }
+    } else for (const c of cols) {
+      const [x, base] = project(c.cx, c.cy);
+      const y = kind === "space" ? Math.min(...[0, Math.min(c.per, c.n) - 1].map((i) => { const flat = c.pics ? c.r : 0, [, py, s] = project(c.x[i], c.y[i] - flat, c.z[i] - flat); return py - (flat ? 0 : c.r * s) - 14; })) : base; // acima do canto mais alto da placa
+      const room = c.wide * view.k * (kind === "space" ? Math.cos(cam.yaw + sway * turn) * .95 : 1) - 8, up = kind === "space" ? 14 : 0;
+      ctx.globalAlpha = alpha(c); ctx.fillStyle = LIGHT.ink; ctx.font = `600 13.5px ${font}`;
+      ctx.fillText(ctx.measureText(label(c)).width <= room ? label(c) : clip(ctx, c.id, room), x, y - up);
+      ctx.fillStyle = LIGHT.soft; ctx.font = `12px ${font}`; ctx.fillText(ctx.measureText(count(c)).width <= room ? count(c) : int(c.count), x, y + 16 - up);
+    }
+    for (const c of cols) if (c.names && c.r * view.k > 3) {
+      const top = c.values ? c.values.indexOf(Math.max(...c.values)) : -1;
+      for (let i = 0; i < c.n; i++) {
+        const [x, y, s] = project(c.x[i], c.y[i], c.z[i]), best = i === top; // a maior saída fica em destaque
+        ctx.globalAlpha = (c.on?.[i] ? 1 : .35) * (best ? 1 : .72); ctx.fillStyle = LIGHT.ink; ctx.font = `${best ? 700 : 500} ${best ? (kind === "radial" ? 15 : 20) : 13}px ${font}`;
+        if (kind === "radial") {
+          if (c.names[i].length > 3) continue;
+          const [cx, cy] = project(c.cx, c.cy); ctx.textAlign = "center"; ctx.fillText(c.names[i], mix(x, cx, .42), mix(y, cy, .42) + 5);
+        } else { ctx.textAlign = "left"; ctx.fillText(c.names[i], x + c.r * s + 10, y + (best ? 7 : 4.5)); }
+      }
+    }
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  }
+
+  function renderLinks() {
+    const ctx = linksCtx, pick = lit();
+    prepare(ctx);
     if (layout() === "radial") {
-      ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+      ctx.strokeStyle = tokens.grid; ctx.lineWidth = 1;
       for (const c of cols) { ctx.beginPath(); ctx.arc(c.cx, c.cy, c.ring, 0, 7); ctx.stroke(); }
     }
     let shown = 0, total = 0;
     for (const link of data.links) {
-      const a = byId.get(link.from), b = byId.get(link.to);
-      const lit = !active || active === (backward ? a.id : b.id);
-      const related = !focus || [a.id, b.id].includes(focus.id);
+      const a = byId.get(link.from), b = byId.get(link.to), related = !pick || [a.id, b.id].includes(pick.id);
       if (link.kind === "group") {
         // Sem peso único por par: uma faixa liga os dois grupos.
-        ctx.globalAlpha = related && lit ? .22 : .06; ctx.fillStyle = axis;
+        ctx.globalAlpha = related ? .2 : .05; ctx.fillStyle = ctx.strokeStyle = tokens.axis;
         ctx.beginPath();
-        const ends = [[a, 0], [b, 0], [b, b.n - 1], [a, a.n - 1]];
-        ends.forEach(([c, i], j) => ctx[j ? "lineTo" : "moveTo"](c.x[i], c.y[i]));
+        [[a, 0], [b, 0], [b, b.n - 1], [a, a.n - 1]].forEach(([c, i], j) => ctx[j ? "lineTo" : "moveTo"](c.x[i], c.y[i]));
         ctx.closePath(); ctx.fill();
-        ctx.lineWidth = 1.5; ctx.strokeStyle = axis; ctx.globalAlpha = related && lit ? .8 : .2; ctx.stroke();
+        ctx.lineWidth = 1.5; ctx.globalAlpha = related ? .7 : .15; ctx.stroke();
         continue;
       }
       total += link.total;
-      if (focus && !related) continue;
-      const m = link[measure()], max = m ? link.max[measure()] || 1 : 1;
-      const list = chosenLinks(link);
+      if (!related) continue;
+      const m = link[measure()], max = m ? link.max[measure()] || 1 : 1, list = chosenLinks(link);
       shown += list.length;
-      // As mais fortes por último, para que fiquem por cima.
-      const base = Math.min(1, 6 / Math.sqrt(list.length) + .25);
-      for (let j = list.length - 1; j >= 0; j--) {
+      const base = Math.min(1, 6 / Math.sqrt(list.length) + .22);
+      for (let j = list.length - 1; j >= 0; j--) { // as mais fortes por último, por cima
         const i = list[j], v = m ? m[i] / max : 0, f = Math.abs(v);
-        ctx.strokeStyle = m ? (v >= 0 ? blue : red) : axis;
-        ctx.globalAlpha = (m ? (.06 + .94 * f) * base : .7) * (lit ? 1 : .15);
-        ctx.lineWidth = (m ? .4 + 2.2 * f : 1) * (focus ? 1.3 : 1);
+        ctx.strokeStyle = m ? (v >= 0 ? tokens.blue : tokens.neg) : tokens.axis;
+        ctx.globalAlpha = m ? (.05 + .95 * f) * base : .6;
+        ctx.lineWidth = (m ? .4 + 2.2 * f : 1) * (pick ? 1.3 : 1);
         const x0 = a.x[link.a[i]], y0 = a.y[link.a[i]], x1 = b.x[link.b[i]], y1 = b.y[link.b[i]];
         ctx.beginPath(); ctx.moveTo(x0, y0);
-        if (layout() === "columns" && b.depth - a.depth > 1) { // passa por baixo das colunas do meio
-          const dip = Math.max(y0, y1) + 70 * (b.depth - a.depth) ** .5, mx = (x1 - x0) / 3;
-          ctx.bezierCurveTo(x0 + mx, dip, x1 - mx, dip, x1, y1);
+        if (skips(a, b)) { // passa por baixo das colunas do meio
+          const [cx0, cx1, dip] = bend(a, b, x0, y0, x1, y1);
+          ctx.bezierCurveTo(cx0, dip, cx1, dip, x1, y1);
         } else ctx.lineTo(x1, y1);
         ctx.stroke();
       }
     }
+    note(shown, total);
+  }
+  function note(shown, total) {
+    const parts = [`${int(shown)} de ${int(total)} ligações na tela.`];
+    parts.push(focus ? "Esc ou clique no fundo para soltar a seleção." : "Aponte para um neurônio para ver as ligações dele. Clique para fixar.");
+    if (cols.some((c) => c.images)) parts.push("Em convoluções, cada neurônio é um canal.");
+    if (data.links.some((l) => l.kind === "group")) parts.push("Faixa cinza: não há um peso único por par.");
+    $("web-note").textContent = parts.join(" ");
+  }
+
+  function renderNodes(k, moving) {
+    const ctx = nodesCtx, pick = lit(), font = "'Hanken Grotesk', sans-serif", { ink, surface, axis } = tokens;
+    prepare(ctx);
     for (const c of cols) {
-      const linked = focus && focusSet(c);
-      ctx.lineWidth = 1;
+      const linked = pick && focusSet(c);
       for (let i = 0; i < c.n; i++) {
-        const v = c.values ? c.values[i] / c.max : null, on = !focus || (focus.id === c.id && focus.unit === i) || linked?.has(i);
-        ctx.globalAlpha = on ? 1 : .18;
-        ctx.beginPath(); ctx.arc(c.x[i], c.y[i], c.r, 0, 7);
+        const v = c.level ? mix(c.before?.[i] ?? c.level[i], c.level[i], k) : null;
+        const chosen = pick?.id === c.id && pick.unit === i, on = !pick || chosen || (pick.id === c.id && pick.unit == null) || linked.has(i);
+        ctx.globalAlpha = 1;
+        ctx.beginPath(); ctx.arc(c.x[i], c.y[i], c.r + (chosen ? 2 : 0), 0, 7);
         ctx.fillStyle = surface; ctx.fill();
+        ctx.globalAlpha = on ? 1 : .16;
         if (c.pics && c.r > 5) {
           ctx.save(); ctx.clip(); ctx.imageSmoothingEnabled = false;
           ctx.drawImage(c.pics[i], c.x[i] - c.r, c.y[i] - c.r, c.r * 2, c.r * 2); ctx.restore();
         } else { ctx.fillStyle = v == null ? surface : divColor(v); ctx.fill(); }
-        const sel = focus?.id === c.id && focus.unit === i;
-        if (c.r > 2.5 || sel) { ctx.strokeStyle = sel ? ink : active === c.id ? (backward ? css("--orange") : blue) : axis; ctx.lineWidth = sel || active === c.id ? 2.2 : .8; ctx.stroke(); }
-        if (c.names && c.r > 3.5 && layout() === "columns") {
-          ctx.fillStyle = ink; ctx.font = `12px ${font}`; ctx.textAlign = "left"; ctx.fillText(c.names[i], c.x[i] + c.r + 6, c.y[i] + 4);
+        if (c.r > 2.5 || chosen) { ctx.strokeStyle = chosen ? ink : axis; ctx.lineWidth = chosen ? 2.4 : .7; ctx.stroke(); }
+        if (c.names && layout() === "radial" && !moving && c.names[i].length < 4) { // do lado de dentro do anel
+          ctx.fillStyle = ink; ctx.font = `600 12px ${font}`; ctx.textAlign = "center";
+          ctx.fillText(c.names[i], mix(c.x[i], c.cx, .42), mix(c.y[i], c.cy, .42) + 4);
+        }
+        if (c.names && c.r > 3.5 && layout() === "columns" && !moving) {
+          ctx.fillStyle = ink; ctx.font = `13px ${font}`; ctx.textAlign = "left"; ctx.fillText(c.names[i], c.x[i] + c.r + 7, c.y[i] + 4.5);
         }
       }
-      ctx.globalAlpha = 1;
-      if (layout() === "columns") {
-        ctx.textAlign = "center"; ctx.fillStyle = ink; ctx.font = `600 12px ${font}`; ctx.fillText(short(label(c)), c.cx, c.cy);
-        ctx.fillStyle = ink2; ctx.font = `11px ${font}`; ctx.fillText(count(c), c.cx, c.cy + 14);
-      }
     }
-    if (layout() === "radial") { // nomes por cima, com fundo, no topo de cada anel
-      ctx.textAlign = "center"; ctx.font = `600 11px ${font}`;
+    ctx.globalAlpha = 1; ctx.textAlign = "center";
+    if (moving) return;
+    if (layout() === "columns") for (const c of cols) {
+      ctx.fillStyle = ink; ctx.font = `600 13px ${font}`; ctx.fillText(ctx.measureText(label(c)).width <= c.wide - 8 ? label(c) : clip(ctx, c.id, c.wide - 8), c.cx, c.cy);
+      ctx.fillStyle = tokens["ink-2"]; ctx.font = `12px ${font}`; ctx.fillText(c.wide > 100 ? count(c) : int(c.count), c.cx, c.cy + 15);
+    } else { // nomes por cima, com fundo, no topo de cada anel
+      ctx.font = `600 12px ${font}`;
       const seen = new Map();
       for (const c of cols) seen.set(c.depth, [...(seen.get(c.depth) ?? []), c]);
       for (const list of seen.values()) {
         const text = list.map((c) => short(label(c))).join(" · "), w = ctx.measureText(text).width, y = list[0].cy - list[0].ring;
-        ctx.globalAlpha = .88; ctx.fillStyle = surface; ctx.fillRect(list[0].cx - w / 2 - 4, y - 8, w + 8, 15);
+        ctx.globalAlpha = .9; ctx.fillStyle = surface; ctx.beginPath(); ctx.roundRect(list[0].cx - w / 2 - 6, y - 9, w + 12, 18, 9); ctx.fill();
         ctx.globalAlpha = 1; ctx.fillStyle = ink; ctx.fillText(text, list[0].cx, y + 4);
       }
     }
-    ctx.globalAlpha = 1;
-    const parts = [`${int(shown)} de ${int(total)} ligações na tela. Azul: positivo. Vermelho: negativo. Linha mais forte: valor maior.`];
-    if (cols.some((c) => c.images)) parts.push("Em convoluções, cada neurônio é um canal e mostra o mapa dele.");
-    if (data.links.some((l) => l.kind === "group")) parts.push("As faixas cinza ligam grupos sem um peso único por par.");
-    $("web-note").textContent = parts.join(" ");
+  }
+  function clip(ctx, text, room) {
+    if (ctx.measureText(text).width <= room) return text;
+    while (text.length > 3 && ctx.measureText(`${text}…`).width > room) text = text.slice(0, -1);
+    return `${text}…`;
+  }
+
+  // ---------- fluxo animado ----------
+  function glow(c, color, strength) {
+    if (c.r < 2.5) return;
+    fxCtx.fillStyle = color;
+    for (let i = 0; i < c.n; i++) {
+      fxCtx.globalAlpha = strength * (.12 + .4 * Math.abs(c.level?.[i] ?? .5));
+      fxCtx.beginPath(); fxCtx.arc(c.x[i], c.y[i], c.r + 3 + 3 * strength, 0, 7); fxCtx.fill();
+    }
+  }
+  function flow(stage, v, ids = []) {
+    if (scene) {
+      if (!stage || !visible || !data || !cols[0]?.x) { const was = wave; wave = null; if (was) draw(1); return null; }
+      const last = Math.max(...cols.map((c) => c.depth)), back = stage === "backward", at = Math.min(last + .7, v * (last + .7));
+      wave = { stage, v, pos: back ? last - at : at };
+      draw(1);
+      return stage === "forward" || back ? card(back ? Math.max(0, wave.pos) : Math.min(last, at), back, ids) : null;
+    }
+    if (!visible || !data || !cols[0]?.x || !tokens.blue) return null;
+    prepare(fxCtx);
+    if (!stage) return null;
+    const ctx = fxCtx, last = Math.max(...cols.map((c) => c.depth)), beat = Math.sin(Math.PI * v);
+    if (stage === "data") for (const c of cols.filter((x) => !x.depth)) glow(c, tokens.blue, beat);
+    if (stage === "loss") for (const c of cols.filter((x) => x.depth === last)) glow(c, tokens.orange, beat);
+    if (stage === "optimizer") for (const c of cols.filter((x) => x.depth)) glow(c, tokens.blue, beat);
+    if (stage !== "forward" && stage !== "backward") return null;
+    const back = stage === "backward", at = Math.min(last, v * (last + .7)), pos = back ? last - at : at;
+    for (const link of data.links) {
+      const a = byId.get(link.from), b = byId.get(link.to), f = (pos - a.depth) / (b.depth - a.depth);
+      if (f < -.1 || f > 1.1 || (lit() && ![a.id, b.id].includes(lit().id))) continue;
+      const m = link.a && link[measure()], max = m ? link.max[measure()] || 1 : 1;
+      const list = link.a ? chosenLinks(link).slice(0, 70) : Array.from({ length: 12 }, (_, i) => i);
+      for (const i of list) {
+        const ia = link.a ? link.a[i] : Math.floor(((i + .5) / 12) * a.n), ib = link.a ? link.b[i] : Math.floor(((i + .5) / 12) * b.n);
+        const head = f + (((i * 37) % 17) / 17 - .5) * .16, power = m ? Math.abs(m[i] / max) : .4; // pequeno atraso por ligação
+        ctx.strokeStyle = back ? tokens.orange : m ? (m[i] >= 0 ? tokens.blue : tokens.neg) : tokens.axis;
+        ctx.lineWidth = 1.6 + 2.4 * power;
+        for (let k = 0; k < 3; k++) { // cauda que some aos poucos
+          const f0 = head - (back ? -1 : 1) * (k + 1) * .045, f1 = head - (back ? -1 : 1) * k * .045;
+          if (Math.min(f0, f1) < 0 || Math.max(f0, f1) > 1) continue;
+          ctx.globalAlpha = (.35 + .65 * power) * (1 - k * .3);
+          ctx.beginPath(); ctx.moveTo(...point(a, b, ia, ib, f0)); ctx.lineTo(...point(a, b, ia, ib, f1)); ctx.stroke();
+        }
+      }
+    }
+    for (const c of cols) { const near = 1 - Math.abs(pos - c.depth) / .35; if (near > 0) glow(c, back ? tokens.orange : tokens.blue, near); }
+    return card(pos, back, ids);
+  }
+  function card(pos, back, ids) { // cartão do grafo que corresponde a esta posição
+    const here = Math[back ? "ceil" : "floor"](pos + (back ? -1e-6 : 1e-6)), group = ids.filter((id) => byId.get(nodeCol.get(id))?.depth === here);
+    return group[Math.min(group.length - 1, Math.floor(Math.abs(pos - here) * group.length))] ?? null;
   }
   const short = (t) => (t.length > 20 ? `${t.slice(0, 19)}…` : t);
   const count = (c) => (c.index ? `${int(c.n)} de ${int(c.count)}` : `${int(c.count)} ${c.count === 1 ? "neurônio" : "neurônios"}`);
   function focusSet(c) {
-    const out = new Set();
+    const pick = lit(), out = new Set(), any = pick.unit == null;
     for (const l of data.links) {
-      if (!l.a) continue;
-      if (l.from === focus.id && l.to === c.id) l.a.forEach((a, i) => a === focus.unit && out.add(l.b[i]));
-      if (l.to === focus.id && l.from === c.id) l.b.forEach((b, i) => b === focus.unit && out.add(l.a[i]));
+      if (l.from !== pick.id && l.to !== pick.id) continue;
+      if (!l.a) { // faixa entre grupos: todos participam
+        if (l.from === c.id || l.to === c.id) for (let i = 0; i < c.n; i++) out.add(i);
+        continue;
+      }
+      if (l.from === pick.id && l.to === c.id) l.a.forEach((a, i) => (any || a === pick.unit) && out.add(l.b[i]));
+      if (l.to === pick.id && l.from === c.id) l.b.forEach((b, i) => (any || b === pick.unit) && out.add(l.a[i]));
     }
     return out;
   }
 
-  // ---------- neurônio escolhido ----------
-  function setFocus(next) {
-    focus = next;
+  // ---------- seleção: um neurônio ou uma coluna inteira (unit null) ----------
+  function setFocus(next, quiet = false) {
+    focus = next; hover = null;
+    if (scene && next?.unit != null && !reduced.matches) ripples.push({ ...next, start: performance.now() });
     $("web-column").value = next?.id ?? "";
-    $("web-unit").value = next ? (byId.get(next.id).index?.[next.unit] ?? next.unit) : "";
+    $("web-unit").value = next?.unit != null ? (byId.get(next.id).index?.[next.unit] ?? next.unit) : "";
+    if (next && !quiet) onFocus(next.id);
     renderFocus(); draw();
   }
+  let panelKey = "";
   function renderFocus() {
-    const box = $("web-focus");
-    if (!focus || !data) return box.replaceChildren();
-    const c = byId.get(focus.id), sides = [["Recebe de", "to", "from", "b", "a"], ["Envia para", "from", "to", "a", "b"]];
-    const via = c.via.length ? `, depois de ${c.via.join(", ")}` : "";
-    const tables = sides.map(([title, mine, other, me, you]) => {
+    const box = $("neuron");
+    box.hidden = !focus || !data || !visible;
+    if (box.hidden) { panelKey = ""; return; }
+    const c = byId.get(focus.id), unit = focus.unit, one = unit != null;
+    const via = c.via.length ? ` Inclui ${c.via.join(", ")}.` : "";
+    const sides = !one ? [] : [["Recebe de", "to", "from", "b", "a"], ["Envia para", "from", "to", "a", "b"]].map(([title, mine, other, me, you]) => {
       const rows = data.links.filter((l) => l[mine] === c.id && l.a).flatMap((l) =>
-        l[me].map((u, i) => u === focus.unit && { col: byId.get(l[other]), unit: l[you][i], w: l.w?.[i], s: l.s?.[i], kind: l.kind }).filter(Boolean));
+        l[me].map((u, i) => u === unit && { col: byId.get(l[other]), unit: l[you][i], w: l.w?.[i], s: l.s?.[i], kind: l.kind }).filter(Boolean));
       rows.sort((a, b) => Math.abs(b[measure()] ?? 0) - Math.abs(a[measure()] ?? 0));
       if (!rows.length) return null;
-      return h("table", {}, h("caption", { textContent: `${title} (${Math.min(8, rows.length)} mais fortes)` }),
-        h("tr", {}, ...["Neurônio", "Peso", "Sinal"].map((t) => h("th", { textContent: t, scope: "col" }))),
-        ...rows.slice(0, 8).map((r) => h("tr", {}, h("td", {}, h("button", { type: "button", textContent: `${label(r.col)}, ${unitName(r.col, r.unit)}`, title: KIND[r.kind], onclick: () => setFocus({ id: r.col.id, unit: r.unit }) })),
-          h("td", { textContent: r.w == null ? KIND[r.kind] : num(r.w) }), h("td", { textContent: num(r.s) }))));
+      const top = Math.abs(rows[0][measure()] ?? 0) || 1;
+      return h("div", { className: "link-list" }, h("h3", { textContent: title }),
+        h("div", { className: "link-row head" }, ...["Mais fortes", "Peso", "Sinal"].map((t) => h("span", { textContent: t }))),
+        ...rows.slice(0, 6).map((r) => {
+          const v = r[measure()], bar = v == null ? null : h("i", { className: v < 0 ? "neg" : "" });
+          if (bar) bar.style.width = `${(Math.abs(v) / top) * 55}%`;
+          return h("button", { type: "button", className: "link-row", title: KIND[r.kind], onclick: () => setFocus({ id: r.col.id, unit: r.unit }) },
+            h("span", { textContent: `${label(r.col)}, ${unitName(r.col, r.unit)}` }), h("span", { textContent: r.w == null ? "direto" : num(r.w) }), h("span", { textContent: num(r.s) }), bar);
+        }));
     }).filter(Boolean);
-    box.replaceChildren(h("h3", { textContent: `${label(c)}, neurônio ${unitName(c, focus.unit)}: ${num(c.values?.[focus.unit])}` }),
-      h("p", { className: "muted", textContent: `Valor na primeira amostra${via}.` }), h("div", { className: "links" }, ...tables));
+    const value = c.values?.[unit];
+    const parts = [h("div", { className: "panel-head" }, h("h2", { textContent: one ? `${label(c)}, neurônio ${unitName(c, unit)}` : label(c) }),
+        h("button", { type: "button", className: "icon", textContent: "×", "aria-label": "Soltar a seleção", onclick: () => setFocus(null) })),
+      one ? h("p", { className: "value", textContent: num(value) }) : null,
+      h("p", { className: "muted", textContent: one ? `Valor na primeira amostra.${via}` : `${count(c)}.${via} Clique em um neurônio para ver as ligações dele.` }), ...sides,
+      h("button", { type: "button", className: "wide", textContent: "Ver a camada em detalhe", onclick: () => onOpen(c.id) })];
+    // Guarda o foco do teclado, porque os quadros chegam várias vezes por segundo.
+    const at = [...box.querySelectorAll("button")].indexOf(document.activeElement), key = [focus.id, unit].join();
+    box.replaceChildren(...parts.filter(Boolean));
+    if (at >= 0) (box.querySelectorAll("button")[key === panelKey ? at : 0])?.focus();
+    panelKey = key;
   }
 
   // ---------- mouse e toque ----------
   const local = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left - view.x) / view.k, (e.clientY - r.top - view.y) / view.k]; };
   function hit(e) {
     if (!data || !cols[0]?.x) return null;
+    if (scene) {
+      const box = canvas.getBoundingClientRect(), mx = e.clientX - box.left, my = e.clientY - box.top;
+      let best = null, d = 8, near = 0;
+      for (const c of cols) for (let i = 0; i < c.n; i++) {
+        const [x, y, s] = project(c.x[i], c.y[i], c.z[i]), q = Math.hypot(x - mx, y - my) - c.r * s;
+        if (q < 0 ? d >= 0 || s > near : q < d) { d = q; near = s; best = { id: c.id, unit: i }; } // dentro de dois, vale o da frente
+      }
+      return best;
+    }
     const [x, y] = local(e);
     let best = null, d = Infinity;
     for (const c of cols) for (let i = 0; i < c.n; i++) {
@@ -221,52 +557,79 @@ export function createWeb() {
     }
     return d * view.k < 8 ? best : null;
   }
-  let drag = null;
-  canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; canvas.setPointerCapture(e.pointerId); });
+  const same = (a, b) => a?.id === b?.id && a?.unit === b?.unit;
+  function aim(n) { if (!same(n, hover)) { hover = n; draw(); } }
+  canvas.addEventListener("pointerdown", (e) => { glide = null; drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, cam: { ...cam }, pan: e.shiftKey || layout() !== "space", moved: false }; canvas.setPointerCapture(e.pointerId); });
   canvas.addEventListener("pointermove", (e) => {
     if (drag) {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (drag.moved || Math.hypot(dx, dy) > 4) { drag.moved = true; canvas.classList.add("dragging"); view.x = drag.vx + dx; view.y = drag.vy + dy; hideTip(); draw(); }
+      if (drag.moved || Math.hypot(dx, dy) > 4) { drag.moved = true; canvas.classList.add("dragging"); if (drag.pan) { framed = false; view.x = drag.vx + dx; view.y = drag.vy + dy; } else cam = { yaw: drag.cam.yaw + dx * .006, pitch: Math.max(-.5, Math.min(1.35, drag.cam.pitch + dy * .005)) }; if (!drag.pan && framed) view = home(cam); hideTip(); draw(scene ? 1 : 2); }
       return;
     }
     const n = hit(e);
     canvas.style.cursor = n ? "pointer" : "";
+    if (e.pointerType === "mouse") aim(n);
     if (!n) return hideTip();
     const c = byId.get(n.id);
     showTip(e, num(c.values?.[n.unit]), `${label(c)}, neurônio ${unitName(c, n.unit)}`);
   });
   canvas.addEventListener("pointerup", (e) => { if (drag && !drag.moved) setFocus(hit(e)); drag = null; canvas.classList.remove("dragging"); });
   canvas.addEventListener("pointercancel", () => { drag = null; canvas.classList.remove("dragging"); });
-  canvas.addEventListener("pointerleave", hideTip);
+  canvas.addEventListener("pointerleave", () => { hideTip(); aim(null); });
   function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
-    const k = Math.max(.5, Math.min(20, view.k * f)), r = k / view.k;
-    view = { k, x: x - (x - view.x) * r, y: y - (y - view.y) * r }; draw();
+    framed = false;
+    const k = Math.max(.1, Math.min(20, view.k * f)), r = k / view.k;
+    return { k, x: x - (x - view.x) * r, y: y - (y - view.y) * r };
   }
-  canvas.addEventListener("wheel", (e) => { if (!e.ctrlKey && !e.metaKey) return; e.preventDefault(); zoom(Math.exp(-e.deltaY / 250), e.offsetX, e.offsetY); }, { passive: false });
-  $("web-in").onclick = () => zoom(1.4);
-  $("web-out").onclick = () => zoom(1 / 1.4);
-  $("web-fit").onclick = fit;
-  $("web-layout").onchange = fit;
-  $("web-measure").onchange = () => { renderFocus(); draw(); };
-  $("web-count").oninput = draw;
+  function travel(to, ms = 380) { if (reduced.matches) view = to; else glide = { from: view, to, start: performance.now(), ms }; draw(); }
+  canvas.addEventListener("wheel", (e) => { if (!e.ctrlKey && !e.metaKey) return; e.preventDefault(); glide = null; view = zoom(Math.exp(-e.deltaY / 250), e.offsetX, e.offsetY); draw(); }, { passive: false });
+  $("web-in").onclick = () => travel(zoom(1.4));
+  $("web-out").onclick = () => travel(zoom(1 / 1.4));
+  // Mostra a rede inteira. Redes muito fundas ficam menores.
+  function home(from = HOME) {
+    framed = true;
+    if (layout() === "space") {
+      const W = canvas.clientWidth, H = canvas.clientHeight, b = [Infinity, Infinity, -Infinity, -Infinity], v = { x: 0, y: 0, k: 1 };
+      for (const c of cols) for (let i = 0; i < c.n; i++) {
+        const [x, y, s] = project(c.x[i], c.y[i], c.z[i], { ...from }, v), r = c.r * s;
+        b[0] = Math.min(b[0], x - r); b[1] = Math.min(b[1], y - r); b[2] = Math.max(b[2], x + r); b[3] = Math.max(b[3], y + r);
+      }
+      const k = Math.min(1.6, (W - 90) / (b[2] - b[0]), (H - 120) / (b[3] - b[1]));
+      return { k, x: W / 2 - ((b[0] + b[2]) / 2) * k, y: H / 2 + 14 - ((b[1] + b[3]) / 2) * k };
+    }
+    const W = canvas.clientWidth, H = canvas.clientHeight, depth = Math.max(0, ...cols.map((c) => c.depth)) + 1;
+    const k = layout() === "columns" ? Math.min(1, W / (depth * STEP)) : 1;
+    return { k, x: 0, y: (H * (1 - k)) / 2 };
+  }
+  $("web-fit").onclick = () => { if (layout() === "space") cam = { ...HOME }; travel(home()); };
+  const stage = canvas.parentElement;
+  $("web-full").hidden = !stage.requestFullscreen;
+  $("web-full").onclick = () => (document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen());
+  document.addEventListener("fullscreenchange", () => { $("web-full").textContent = document.fullscreenElement ? "Sair da tela cheia" : "Tela cheia"; });
+  for (const id of ["web-layout", "web-measure"]) for (const b of $(id).children) b.onclick = () => {
+    for (const o of $(id).children) o.setAttribute("aria-pressed", o === b);
+    if (id === "web-measure") renderFocus(); else if (!scene) travel(home());
+    draw();
+  };
+  $("web-count").oninput = () => draw();
   function typed() {
     const c = byId.get($("web-column").value), raw = $("web-unit").value;
     if (!c) return setFocus(null);
-    let unit = raw === "" ? 0 : +raw;
+    if (raw === "") return setFocus({ id: c.id, unit: null });
+    let unit = +raw;
     if (c.index) unit = c.index.reduce((b, v, i) => (Math.abs(v - unit) < Math.abs(c.index[b] - unit) ? i : b), 0); // o mais próximo mostrado
     setFocus({ id: c.id, unit: Math.max(0, Math.min(c.n - 1, Math.round(unit) || 0)) });
   }
   $("web-column").onchange = () => { $("web-unit").value = ""; typed(); };
   $("web-unit").onchange = typed;
-  new ResizeObserver(draw).observe(canvas);
+  new ResizeObserver(() => draw()).observe(canvas);
 
   return {
-    draw,
-    clear(text) { data = null; graph = ""; message = text; focus = null; $("web-focus").replaceChildren(); $("web-note").textContent = ""; draw(); },
-    pulse(node, back) {
-      const next = node == null ? null : nodeCol.get(node) ?? null;
-      if (next !== active || back !== backward) { active = next; backward = back; draw(); }
-    },
+    draw: () => draw(), flow, fast: () => !!scene && visible,
+    show(on) { visible = on; renderFocus(); if (on) draw(); },
+    reveal(node) { const id = nodeCol.get(node); if (id) setFocus({ id, unit: null }, true); },
+    release() { if (focus) setFocus(null); },
+    clear(text) { data = null; graph = ""; message = text; focus = hover = null; renderFocus(); $("web-note").textContent = ""; draw(); },
     update(d, gid) {
       if (!d) return this.clear("A teia não está disponível para este modelo.");
       data = d;
@@ -278,15 +641,19 @@ export function createWeb() {
         if (labels && c.nodes.includes("output") && c.n === labels.length) c.names = labels;
         if (c.images) c.pics = Array.from({ length: c.n }, (_, i) => { const k = document.createElement("canvas"); paint(k, c.images, i); return k; });
         const o = old.get(c.id); // a posição só muda quando o grafo muda
-        if (o && gid === graph) for (const k of ["x", "y", "r", "cx", "cy", "ring"]) c[k] = o[k];
+        if (o && gid === graph) for (const k of ["x", "y", "z", "r", "cx", "cy", "ring", "wide", "per", "morph", "on", "was"]) c[k] = o[k];
+        c.level = c.values?.map((v) => (v ?? 0) / c.max);
+        c.before = o?.level?.length === c.n ? o.level : null;
       }
+      valueStart = performance.now();
       for (const l of d.links) if (l.w) l.max = Object.fromEntries(["w", "s"].map((k) => [k, l[k].reduce((a, v) => Math.max(a, Math.abs(v)), 0)]));
       if (gid !== graph) {
         graph = gid;
-        $("web-column").replaceChildren(h("option", { value: "", textContent: "todas" }), ...cols.map((c) => h("option", { value: c.id, textContent: label(c) })));
-        if (focus && !(byId.get(focus.id)?.n > focus.unit)) focus = null;
+        $("web-column").replaceChildren(h("option", { value: "", textContent: "rede inteira" }), ...cols.map((c) => h("option", { value: c.id, textContent: label(c) })));
+        if (focus && !(byId.get(focus.id)?.n > (focus.unit ?? 0))) focus = null;
+        hover = null;
         $("web-column").value = focus?.id ?? "";
-        if (!focus) $("web-unit").value = "";
+        if (focus?.unit == null) $("web-unit").value = "";
       }
       renderFocus(); draw();
     },

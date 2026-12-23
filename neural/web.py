@@ -14,7 +14,7 @@ from . import summary
 MAX_UNITS = 1024     # neurônios enviados por coluna
 MAX_LINKS = 6000     # ligações enviadas por par de colunas
 MAX_IMAGES = 64
-IMAGE_SIDE = 14
+IMAGE_SIDE = 28
 MERGES = {"add", "sub", "mul", "div", "cat", "maximum", "minimum", "average"}
 
 

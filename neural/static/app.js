@@ -1,11 +1,11 @@
-import { bytes, h, histogram, int, lineChart, mapsView, ms, num, onTheme, paint, s } from "./charts.js";
+import { bytes, h, histogram, int, lineChart, mapsView, ms, num, onTheme, paint, s, toggleTheme } from "./charts.js";
 import { createWeb } from "./web.js";
 
 const $ = (id) => document.getElementById(id);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const st = {
   status: null, graphs: new Map(), frames: new Map(), metrics: new Map(),
-  mode: "train", live: true, view: "layers", frame: null, node: null, detail: null, picked: false,
+  mode: "train", live: true, view: "web", frame: null, node: null, detail: null, picked: false,
 };
 
 // ================= comunicação =================
@@ -50,7 +50,7 @@ on("frame", (f) => {
   if (!st.picked && !st.frame && f.mode !== st.mode) setMode(f.mode);
   if (st.live && f.mode === st.mode) {
     const s = st.status;
-    show(f, st.mode === "train" && s && (s.paused || s.delay >= 1));
+    show(f, st.mode === "infer" || s && (s.paused || s.delay >= 1));
   }
   later("timeline", renderTimeline);
 });
@@ -61,7 +61,12 @@ function later(key, fn) {
   queue.set(key, fn);
 }
 
-const web = createWeb();
+const web = createWeb({
+  onFocus: (id) => { st.node = id; if (st.frame) { renderGraph(); renderCompare(); } },
+  onOpen: (id) => { st.node = id; setView("layers"); },
+});
+// Troca de tela com transição suave, onde o navegador aceita.
+function smooth(fn) { if (document.startViewTransition && !reduced.matches) document.startViewTransition(fn).ready.catch(() => {}); else fn(); } // a troca acontece mesmo sem a transição
 
 // ================= quadro atual =================
 const frames = () => [...st.frames.values()].filter((f) => f.mode === st.mode);
@@ -73,13 +78,15 @@ function show(frame, animate = false) {
   if (!g.byId.has(st.node)) st.node = (g.nodes.find((n) => n.size) ?? g.nodes[0]).id;
   if (before?.graph !== frame.graph) buildGraph(g);
   later("frame", renderFrame);
-  if (animate) wave(); else if (before?.graph !== frame.graph) stopWave();
+  if (animate && !st.stage) waveStart = performance.now();
+  startWave();
 }
 function renderFrame() {
+  if (!st.frame) return; // o modo pode ter mudado antes do desenho
   renderPipeline(); renderFacts(); renderGraph(); renderCompare(); renderPrediction(); loadDetail(); renderTimeline();
 }
 function setMode(mode) {
-  st.mode = mode; st.live = true; stopWave();
+  st.mode = mode; st.live = true; st.stage = null; stopWave(); renderNote();
   for (const b of document.querySelectorAll("[data-mode]")) b.setAttribute("aria-pressed", b.dataset.mode === mode);
   const last = frames().at(-1);
   st.frame = null; st.detail = null;
@@ -109,13 +116,16 @@ function renderStatus() {
   $("state").textContent = st.disconnected ? "Sem conexão com o programa"
     : v.paused && active ? "Em pausa"
     : { waiting: "Aguardando o modelo", running: "Em execução", finished: "Execução concluída", error: "Execução com erro" }[v.state];
-  $("pause").textContent = v.paused ? "Continuar" : "Pausar";
+  $("state").className = `state ${st.disconnected || v.state === "error" ? "bad" : active && !v.paused && v.state === "running" ? "run" : ""}`;
+  $("pause").lastElementChild.textContent = v.paused ? "Continuar" : "Pausar";
+  $("pause").classList.toggle("paused", v.paused);
+  $("pause").setAttribute("aria-label", v.paused ? "Continuar" : "Pausar");
   for (const id of ["pause", "step", "speed"]) $(id).disabled = !active;
   const opt = [...$("speed").options].find((o) => +o.value === v.delay);
   if (opt) $("speed").value = opt.value;
   banner(st.disconnected ? "O programa Python parou ou a conexão caiu. Os dados na tela são os últimos recebidos." : v.error);
   $("playground").hidden = st.mode !== "infer" || !v.playground;
-  $("note").textContent = v.note ?? ""; $("note").hidden = !v.note;
+  renderNote();
   if (v.playground) setupPlayground(v.playground);
   renderFacts();
 }
@@ -128,13 +138,31 @@ function renderFacts() {
   $("facts").replaceChildren(...items.map(([k, x]) => h("div", {}, h("dt", { textContent: k }), h("dd", { textContent: x }))));
 }
 
-const STAGES = [["data", "Dados"], ["forward", "Forward"], ["loss", "Loss"], ["backward", "Backward"], ["optimizer", "Otimizador"]];
+const STAGES = [
+  ["data", "Dados", "O programa prepara o próximo lote de exemplos."],
+  ["forward", "Forward", "Os dados passam por todas as camadas, da entrada até a saída."],
+  ["loss", "Loss", "A loss mede a diferença entre a saída e a resposta correta."],
+  ["backward", "Backward", "O erro volta pela rede e mostra quanto cada peso contribuiu para ele."],
+  ["optimizer", "Otimizador", "Cada peso muda um pouco para diminuir o erro."],
+];
+function renderNote() {
+  const text = STAGES.find(([k]) => k === st.stage)?.[2] ?? st.status?.note ?? "";
+  $("note").textContent = text; $("note").hidden = !text;
+}
+function pickStage(key) {
+  st.stage = st.stage === key ? null : key;
+  waveStart = performance.now();
+  if (st.stage && !reduced.matches) setFlow(true);
+  for (const el of $("pipeline").children) el.setAttribute("aria-pressed", el.id === `stage-${st.stage}`);
+  renderNote();
+}
 function renderPipeline() {
+  if (!st.frame) return;
   const p = st.frame.phases, list = st.mode === "train" ? STAGES : [STAGES[1]];
   const total = list.reduce((a, [k]) => a + (p[k] ?? 0), 0);
   if ($("pipeline").childElementCount !== list.length) {
-    $("pipeline").replaceChildren(...list.map(([k, name]) => h("div", { className: "stage", id: `stage-${k}` },
-      h("div", { className: "stage-head" }, h("b", { textContent: name }), h("span", { className: "ms" })), h("div", { className: "track" }, h("i")))));
+    $("pipeline").replaceChildren(...list.map(([k, name, text]) => h("button", { type: "button", className: `stage${k === "backward" ? " back" : ""}`, id: `stage-${k}`, title: `${text} Clique para repetir esta etapa.`, "aria-pressed": false, onclick: () => pickStage(k) },
+      h("span", { className: "stage-head" }, h("b", { textContent: name }), h("span", { className: "ms" })), h("span", { className: "track" }, h("i")))));
   }
   list.forEach(([k], i) => {
     const el = $("pipeline").children[i];
@@ -144,10 +172,10 @@ function renderPipeline() {
 }
 
 // ================= grafo =================
-const CARD = { w: 236, h: 58, gapX: 16, gapY: 26 };
+const CARD = { w: 232, h: 60, gapX: 16, gapY: 26 };
 let cards = new Map(), edges = [];
 function buildGraph(g) {
-  stopWave();
+  clearWave();
   const depth = new Map(), rows = [];
   for (const n of g.nodes) { // a ordem de execução já é topológica
     const d = n.inputs.length ? Math.max(...n.inputs.map((i) => depth.get(i))) + 1 : 0;
@@ -195,6 +223,7 @@ function buildGraph(g) {
 }
 const shapeText = (a) => (a.length ? a.join("×") : "escalar");
 function renderGraph() {
+  if (!st.frame) return;
   for (const [id, c] of cards) {
     const d = st.frame.nodes[id];
     if (!d) continue;
@@ -210,47 +239,45 @@ function renderGraph() {
 }
 function select(id) {
   st.node = id;
+  if (st.view === "web") web.reveal(id);
   renderGraph(); renderCompare(); loadDetail();
 }
 
 // ================= animação do fluxo =================
-let waveTimer = 0;
-function stopWave() {
-  web.pulse(null);
-  cancelAnimationFrame(waveTimer);
-  for (const e of document.querySelectorAll(".fwd, .bwd, .stage.on")) e.classList.remove("fwd", "bwd", "on", "back");
+// O fluxo se repete em ciclos. Escolher uma etapa repete só ela.
+const PLAN = {
+  train: { ms: 6000, at: { data: [0, .07], forward: [.07, .45], loss: [.45, .54], backward: [.54, .9], optimizer: [.9, 1] } },
+  infer: { ms: 2600, at: { forward: [0, 1] } },
+};
+let waveTimer = 0, waveStart = 0, wavePaint = 0, waveShown = "";
+function clearWave() {
+  waveShown = "";
+  for (const e of document.querySelectorAll(".fwd, .bwd, .stage.on")) e.classList.remove("fwd", "bwd", "on");
 }
-function wave() {
-  stopWave();
-  if (reduced.matches || !st.frame) return;
-  requestAnimationFrame(() => { // espera o desenho do quadro
-    const ids = [...cards.keys()], train = st.frame.mode === "train";
-    const back = train ? ids.filter((i) => st.frame.nodes[i]?.grad || st.frame.nodes[i]?.pgrad != null).reverse() : [];
-    const limit = st.status?.delay && !st.status.paused ? st.status.delay * 850 : 2400;
-    const total = Math.min(limit, train ? 2400 : 1200), start = performance.now();
-    const f1 = train ? .45 : 1, plan = train ? [[.45, "forward"], [.53, "loss"], [.92, "backward"], [1, "optimizer"]] : [[1, "forward"]];
-    let shown = "";
-    const tick = (now) => {
-      const t = (now - start) / total;
-      if (t >= 1) return stopWave();
-      const stage = plan.find((p) => t < p[0])[1];
-      const forward = stage === "forward", node = forward ? ids[Math.floor((t / f1) * ids.length)]
-        : stage === "backward" ? back[Math.floor(((t - .53) / .39) * back.length)] : null;
-      if (stage + node !== shown) {
-        shown = stage + node;
-        web.pulse(node, !forward);
-        const cls = forward ? "fwd" : "bwd";
-        for (const [id, c] of cards) { c.el.classList.toggle("fwd", forward && id === node); c.el.classList.toggle("bwd", !forward && id === node); }
-        for (const e of edges) {
-          e.el.classList.remove("fwd", "bwd");
-          if (node && (forward ? e.to : e.from) === node) e.el.classList.add(cls);
-        }
-        for (const [k] of STAGES) { const el = $(`stage-${k}`); el?.classList.toggle("on", k === stage); el?.classList.toggle("back", k === stage && stage === "backward"); }
-      }
-      waveTimer = requestAnimationFrame(tick);
-    };
-    waveTimer = requestAnimationFrame(tick);
-  });
+function stopWave() { cancelAnimationFrame(waveTimer); waveTimer = 0; clearWave(); web.flow(null); }
+function startWave() { if (st.flow && !waveTimer && st.frame) waveTimer = requestAnimationFrame(tick); }
+function setFlow(on) {
+  st.flow = on;
+  $("flow").setAttribute("aria-pressed", on);
+  if (on) startWave(); else stopWave();
+}
+function tick(now) {
+  waveTimer = requestAnimationFrame(tick);
+  if (now - wavePaint < (web.fast() ? 12 : 30) || !st.frame) return; // sem placa de vídeo, 30 quadros por segundo poupam o processador
+  wavePaint = now;
+  const plan = PLAN[st.mode], [from, to] = plan.at[st.stage] ?? [0, 1];
+  const length = Math.max(1100, plan.ms * (to - from)), t = from + ((Math.max(0, now - waveStart) % length) / length) * (to - from);
+  const [stage, [a, b]] = Object.entries(plan.at).find(([, r]) => t < r[1]) ?? Object.entries(plan.at).at(-1);
+  const v = (t - a) / (b - a), forward = stage === "forward", ids = [...cards.keys()];
+  const list = forward ? ids : stage === "backward" ? ids.filter((i) => st.frame.nodes[i]?.grad || st.frame.nodes[i]?.pgrad != null).reverse() : [];
+  const node = web.flow(stage, v, list) ?? list[Math.min(list.length - 1, Math.floor(v * list.length))] ?? null;
+  if (stage + node === waveShown) return;
+  clearWave();
+  waveShown = stage + node;
+  const cls = forward ? "fwd" : "bwd";
+  if (node) cards.get(node)?.el.classList.add(cls);
+  for (const e of edges) if (node && (forward ? e.to : e.from) === node) e.el.classList.add(cls);
+  $(`stage-${stage}`)?.classList.add("on");
 }
 
 // ================= detalhes =================
@@ -280,7 +307,12 @@ async function loadDetail() {
   }
   renderDetail(st.frame);
 }
-const section = (title, ...content) => h("div", { className: "section" }, h("h3", { textContent: title }), ...content);
+const HELP = [["Ativação", "O que a camada produziu para o primeiro exemplo do lote."], ["Gradiente da loss", "Como a loss muda se esta saída mudar."],
+  ["Pesos de atenção", "Quanto cada posição usa das outras posições."]];
+const section = (title, ...content) => {
+  const help = HELP.find(([k]) => title.startsWith(k))?.[1];
+  return h("div", { className: "section" }, h("h3", { textContent: title }), help ? h("p", { className: "muted", textContent: help }) : null, ...content);
+};
 function valueSection(title) {
   const maps = mapsView(), hist = histogram();
   return { el: section(title, h("div", { className: "cols" }, maps.el, hist.el)),
@@ -288,11 +320,11 @@ function valueSection(title) {
 }
 function buildDetail(n, data) {
   const alerts = h("ul", { className: "alerts" }), stats = h("dl", { className: "stats" });
-  const p = { alerts, stats, act: valueSection(n.kind === "input" ? "Entrada (primeira amostra)" : "Ativação (primeira amostra)"),
+  const p = { alerts, stats, act: valueSection(n.kind === "input" ? "Entrada (primeira amostra)" : "Ativação"),
     grad: valueSection("Gradiente da loss nesta saída"), att: null, params: [], trends: null };
   const els = [h("div", { className: "detail-title" }, h("h2", { textContent: n.type }), h("span", { className: "muted", textContent: n.kind === "module" || n.kind === "op" ? n.id : "" })),
     n.info ? h("p", { className: "muted", textContent: n.info }) : null, alerts, stats, p.act.el];
-  if (data.attention) { p.att = mapsView(); els.push(section("Pesos de atenção (primeira amostra)", p.att.el)); }
+  if (data.attention) { p.att = mapsView(); els.push(section("Pesos de atenção", p.att.el)); }
   els.push(p.grad.el);
   for (const [name, d] of Object.entries(data.params ?? {})) {
     const short = name.includes("/") ? name.split("/").slice(-2).join("/") : name.split(".").at(-1), w = valueSection(`${short}, ${shapeText(d.shape)}`), g = valueSection(`Gradiente de ${short}`);
@@ -382,6 +414,9 @@ function renderPrediction() {
   $("pred-note").textContent = info?.label != null ? `Amostra ${info.index}, classe correta: ${info.label}`
     : st.frame.origin === "model" ? "Primeira amostra do lote" : "Softmax da saída";
   const top = p[0][0];
+  $("pred-top").textContent = top; $("pred-top").className = String(top).length > 4 ? "long" : "";
+  $("pred-sure").textContent = `com ${num(+(p[0][1] * 100).toFixed(1))}% de confiança`;
+  $("pred-bars").style.setProperty("--label", `${Math.min(14, Math.max(...p.map(([name]) => name.length)) + 1)}ch`);
   $("pred-bars").replaceChildren(...[...p].sort((a, b) => a[0].localeCompare(b[0], "pt-BR", { numeric: true })).map(([name, v]) => {
     const bar = h("i"); bar.style.width = `${v * 100}%`;
     const el = h("div", { className: "cmp" }, h("span", { textContent: name }), h("span", { className: "rail" }, bar), h("span", { textContent: `${num(+(v * 100).toFixed(1))}%` }));
@@ -413,7 +448,7 @@ function setupPlayground(cfg) {
         play.px[py * W + px] = Math.max(play.px[py * W + px], v);
       }
     }
-    last = [x, y]; drawPixels(); infer({ pixels: [...play.px] });
+    last = [x, y]; $("draw").parentElement.classList.add("used"); drawPixels(); infer({ pixels: [...play.px] });
   };
   c.addEventListener("pointerdown", (e) => { c.setPointerCapture(e.pointerId); drawing = true; last = null; stroke(...at(e)); });
   c.addEventListener("pointermove", (e) => { if (drawing) stroke(...at(e)); });
@@ -437,7 +472,7 @@ async function infer(body, animate = false) {
   sending = false;
   if (again) { const next = again; again = false; infer(next); }
 }
-$("clear").onclick = () => { play.px.fill(0); drawPixels(); };
+$("clear").onclick = () => { play.px.fill(0); $("draw").parentElement.classList.remove("used"); drawPixels(); };
 $("sample").onclick = () => infer({}, true);
 
 // ================= linha do tempo =================
@@ -448,7 +483,7 @@ function renderTimeline() {
   $("scrub").disabled = list.length < 2;
   $("prev").disabled = i <= 0;
   $("next").disabled = i < 0 || i >= list.length - 1;
-  $("replay").disabled = !st.frame || reduced.matches;
+  $("flow").disabled = reduced.matches;
   $("live").setAttribute("aria-pressed", st.live);
   const text = !st.frame ? "Sem quadros" : st.mode === "train" ? `Passo ${int(st.frame.step)}` : `Inferência ${i + 1} de ${list.length}`;
   $("frame-label").textContent = text;
@@ -456,31 +491,48 @@ function renderTimeline() {
 }
 function goto(i) {
   const f = frames()[i];
-  if (f) { st.live = false; stopWave(); show(f); }
+  if (f) { st.live = false; show(f); }
 }
 const move = (d) => goto(frames().findIndex((f) => f.seq === st.frame.seq) + d);
 $("scrub").oninput = (e) => goto(+e.target.value);
 $("prev").onclick = () => move(-1);
 $("next").onclick = () => move(1);
-$("replay").onclick = wave;
+$("flow").onclick = () => { if (st.flow && st.stage) pickStage(st.stage); setFlow(!st.flow); };
 $("live").onclick = () => { st.live = true; const f = frames().at(-1); if (f) show(f); else renderTimeline(); };
 
 // ================= controles =================
-for (const b of document.querySelectorAll("[data-mode]")) b.onclick = () => { st.picked = true; setMode(b.dataset.mode); };
+for (const b of document.querySelectorAll("[data-mode]")) b.onclick = () => { st.picked = true; smooth(() => setMode(b.dataset.mode)); };
 $("pause").onclick = () => control({ paused: !st.status.paused });
 $("step").onclick = () => { if (st.mode === "train") st.live = true; control({ step: true }); };
 $("speed").onchange = (e) => control({ delay: +e.target.value });
 $("compare").onchange = renderCompare;
-onTheme(() => { web.draw(); if (st.frame && st.view === "layers" && st.detail?.data) { renderGraph(); renderDetail(st.frame); } });
+$("theme").onclick = () => smooth(toggleTheme);
+onTheme(() => {
+  if (st.view === "web" && st.detail?.data && st.frame) web.update(st.detail.data, st.frame.graph); else web.draw();
+  if (!st.frame) return;
+  renderGraph();
+  if (st.view === "layers" && st.detail?.data) renderDetail(st.frame);
+});
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest("input, select, textarea")) return;
+  if (e.key === " " && !e.target.closest("button") && !$("pause").disabled) { e.preventDefault(); $("pause").click(); }
+  else if (e.key === "ArrowLeft" && st.frame) move(-1);
+  else if (e.key === "ArrowRight" && st.frame) move(1);
+  else if (e.key === "Escape") web.release();
+});
 addEventListener("resize", () => { later("metrics", renderMetrics); });
 
-for (const b of document.querySelectorAll("[data-view]")) b.onclick = () => {
-  st.view = b.dataset.view;
-  for (const o of document.querySelectorAll("[data-view]")) o.setAttribute("aria-pressed", o === b);
-  document.querySelector(".graph-panel").hidden = $("detail").hidden = st.view === "web";
-  $("web").hidden = st.view !== "web";
-  if (st.view === "web") web.draw();
-  loadDetail();
-};
+function setView(view) {
+  smooth(() => {
+    st.view = view;
+    for (const o of document.querySelectorAll("[data-view]")) o.setAttribute("aria-pressed", o.dataset.view === view);
+    $("detail").hidden = view === "web";
+    $("web").hidden = view !== "web";
+    web.show(view === "web");
+    loadDetail();
+  });
+}
+for (const b of document.querySelectorAll("[data-view]")) b.onclick = () => setView(b.dataset.view);
 
+setFlow(!reduced.matches);
 fillCompare(); renderEmpty();

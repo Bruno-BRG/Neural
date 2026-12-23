@@ -10,8 +10,10 @@ STATIC = Path(__file__).parent / "static"
 FILES = {"/": ("index.html", "text/html"),
          "/app.js": ("app.js", "text/javascript"),
          "/web.js": ("web.js", "text/javascript"),
+         "/scene.js": ("scene.js", "text/javascript"),
          "/charts.js": ("charts.js", "text/javascript"),
-         "/style.css": ("style.css", "text/css")}
+         "/style.css": ("style.css", "text/css"),
+         "/font.woff2": ("font.woff2", "font/woff2")}
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 MAX_BODY = 4 * 2**20
 REQUEST_TIMEOUT = 15

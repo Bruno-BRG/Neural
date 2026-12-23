@@ -90,14 +90,22 @@ sem gradiente. Ele não altera o treino.
 - **Comparar camadas:** gradiente, mudança dos pesos, tempo, memória e zeros.
 - **Alertas:** NaN, gradiente quase zero ou muito alto, unidades em zero e saturação.
 - **Controles:** pausa, avanço de um passo, câmera lenta e volta no histórico.
+- **Animação:** o caminho dos dados (forward) e do gradiente (backward) pela rede. Clique em uma
+  etapa para repetir só ela e ler o que ela faz. A animação é uma ilustração, mais lenta que o
+  cálculo real.
+
+Atalhos: `Espaço` pausa, `←` e `→` mudam o quadro, `Esc` solta a seleção.
 
 ## Neurônios
 
 ![Neurônios](docs/neuronios.png)
 
-O botão **Neurônios** mostra cada neurônio e as ligações entre eles, em colunas ou em forma de teia
-de aranha. A cor do ponto é o valor do neurônio. A linha mostra o peso ou o sinal (peso × entrada).
-Clique em um neurônio para ver de onde ele recebe e para onde ele envia.
+![Teia](docs/teia.png)
+
+A visão **Neurônios** mostra cada neurônio e as ligações entre eles. Há três formas: **3D**,
+**Colunas** e **Teia**. Na forma 3D, arraste para girar; `Shift` e arrastar move; `Ctrl` e a roda do
+mouse aproxima. A cor do ponto é o valor do neurônio: azul é positivo e vermelho é negativo. A linha mostra o peso ou o sinal (peso × entrada).
+Aponte para um neurônio para ver as ligações dele. Clique para fixar e ver os valores.
 
 | Tipo de camada | O que é um neurônio | O que a ligação mostra |
 |---|---|---|
@@ -110,6 +118,10 @@ Clique em um neurônio para ver de onde ele recebe e para onde ele envia.
 | Outras operações | cada valor ou canal | uma faixa entre os grupos, sem peso por par |
 
 ![Transformer em Keras](docs/keras.png)
+
+O desenho usa WebGL2, sem bibliotecas externas. Em uma máquina lenta, a página reduz a resolução do
+desenho; abra com `?q=max` para manter a resolução máxima. Sem WebGL2, a página usa um desenho 2D
+simples, sem a forma 3D.
 
 Os testes automáticos cobrem MLP, CNN, ResNet, U-Net, autoencoder, LSTM, GRU, Transformer e redes de
 grafos. Em um modelo com várias redes, como uma GAN, use um `neural.watch` para cada rede.
@@ -147,3 +159,5 @@ guarda as ligações mais fortes de cada neurônio.
 pip install -e ".[dev]"
 pytest
 ```
+
+A fonte da interface é Hanken Grotesk, com licença SIL OFL (`neural/static/font-LICENSE.txt`).

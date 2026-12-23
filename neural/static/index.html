@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Neural</title>
 <link rel="icon" href="data:,">
+<script>
+  // Antes do primeiro desenho, para a tela não piscar com o tema errado. O padrão é o escuro.
+  document.documentElement.dataset.theme = (() => { try { return localStorage.neuralTheme; } catch { return null; } })() ?? "dark";
+</script>
+<link rel="preload" href="font.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -18,51 +23,55 @@
     <button type="button" data-mode="infer" aria-pressed="false">Inferência</button>
   </div>
   <div class="segmented" role="group" aria-label="Tipo de visão">
-    <button type="button" data-view="layers" aria-pressed="true">Camadas</button>
-    <button type="button" data-view="web" aria-pressed="false">Neurônios</button>
+    <button type="button" data-view="web" aria-pressed="true">Neurônios</button>
+    <button type="button" data-view="layers" aria-pressed="false">Camada</button>
   </div>
   <dl class="facts" id="facts"></dl>
-  <div class="controls">
-    <button type="button" id="pause" class="primary">Pausar</button>
-    <button type="button" id="step">Avançar 1 passo</button>
-    <label>Velocidade
-      <select id="speed">
-        <option value="0">Máxima</option>
-        <option value="0.2">5 passos/s</option>
-        <option value="1">1 passo/s</option>
-        <option value="3">1 passo a cada 3 s</option>
-      </select>
-    </label>
-  </div>
+  <button type="button" id="theme" class="icon" aria-label="Trocar entre tema claro e escuro" title="Tema claro ou escuro">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg>
+  </button>
 </header>
 <p id="banner" class="banner" role="alert" hidden></p>
-<section class="pipeline" id="pipeline" aria-label="Etapas do passo"></section>
-<p id="note" class="note muted" hidden></p>
 <main>
   <section class="panel graph-panel" aria-label="Grafo do modelo">
     <div class="panel-head"><h2>Modelo</h2><span id="graph-info" class="muted"></span></div>
     <div class="graph-scroll"><div id="graph"></div></div>
   </section>
-  <section class="panel detail" id="detail" aria-label="Detalhes da camada"></section>
-  <section class="panel web-panel" id="web" aria-label="Teia de neurônios" hidden>
-    <div class="web-tools">
-      <label>Forma <select id="web-layout"><option value="columns">Colunas</option><option value="radial">Teia de aranha</option></select></label>
-      <label>Ligações mostram <select id="web-measure"><option value="s">Sinal (peso × entrada)</option><option value="w">Peso</option></select></label>
-      <label>Quantidade <input type="range" id="web-count" min="0" max="100" value="45"></label>
-      <label>Coluna <select id="web-column"></select></label>
-      <label>Neurônio <input type="number" id="web-unit" min="0" placeholder="todos"></label>
-      <span class="zoom"><button type="button" id="web-out" aria-label="Diminuir">−</button><button type="button" id="web-in" aria-label="Aumentar">+</button><button type="button" id="web-fit">Ajustar</button></span>
-    </div>
-    <canvas id="web-canvas" aria-label="Teia de neurônios. Use os campos Coluna e Neurônio para escolher pelo teclado."></canvas>
-    <p class="muted" id="web-note"></p>
-    <div id="web-focus"></div>
-  </section>
+  <div class="center">
+    <div class="pipeline" id="pipeline" role="group" aria-label="Etapas do passo. Escolha uma etapa para repetir a animação dela."></div>
+    <p id="note" class="muted" hidden></p>
+    <section class="panel web-panel" id="web" aria-label="Teia de neurônios">
+      <div class="web-tools">
+        <div class="segmented small three" role="group" aria-label="Forma" id="web-layout">
+          <button type="button" value="space" aria-pressed="true" title="Arraste para girar. Shift e arrastar move.">3D</button><button type="button" value="columns" aria-pressed="false">Colunas</button><button type="button" value="radial" aria-pressed="false">Teia</button>
+        </div>
+        <div class="segmented small" role="group" aria-label="O que as linhas mostram" id="web-measure">
+          <button type="button" value="s" aria-pressed="true" title="Peso × valor da entrada: o que passou por aqui agora">Sinal</button><button type="button" value="w" aria-pressed="false" title="O que a rede aprendeu">Peso</button>
+        </div>
+        <label>Ligações <input type="range" id="web-count" min="0" max="100" value="45"></label>
+        <span class="jump"><label>Ir para <select id="web-column"></select></label>
+        <input type="number" id="web-unit" min="0" placeholder="nº" aria-label="Número do neurônio"></span>
+      </div>
+      <div class="web-stage">
+        <canvas id="web-gl" aria-hidden="true"></canvas>
+        <canvas id="web-links" aria-hidden="true"></canvas>
+        <canvas id="web-fx" aria-hidden="true"></canvas>
+        <canvas id="web-canvas" aria-label="Teia de neurônios. Para usar o teclado, escolha a coluna e o neurônio nos campos Ir para."></canvas>
+        <div class="zoom"><button type="button" class="icon" id="web-in" aria-label="Aumentar">+</button><button type="button" class="icon" id="web-out" aria-label="Diminuir">−</button><button type="button" id="web-fit">Ajustar</button><button type="button" id="web-full">Tela cheia</button></div>
+      </div>
+      <div class="web-foot">
+        <span class="legend"><span>negativo</span><i></i><span>positivo</span></span>
+        <p class="muted" id="web-note"></p>
+      </div>
+    </section>
+    <section class="panel detail" id="detail" aria-label="Detalhes da camada" hidden></section>
+  </div>
   <aside>
+    <section class="panel" id="neuron" aria-label="Seleção na teia" hidden></section>
     <section class="panel" id="playground" hidden>
-      <div class="panel-head"><h2>Testar o modelo</h2></div>
+      <div class="panel-head"><h2>Teste o modelo</h2></div>
       <div id="draw-area">
-        <canvas id="draw" aria-label="Área de desenho"></canvas>
-        <p class="muted" id="draw-help">Desenhe um dígito com o mouse ou com o dedo.</p>
+        <div class="pad"><canvas id="draw" aria-label="Área de desenho"></canvas><span id="draw-help">Desenhe aqui</span></div>
       </div>
       <div class="row">
         <button type="button" id="clear">Limpar</button>
@@ -72,6 +81,7 @@
     </section>
     <section class="panel" id="prediction" hidden>
       <div class="panel-head"><h2>Previsão</h2><span class="muted" id="pred-note"></span></div>
+      <p class="hero"><b id="pred-top"></b> <span id="pred-sure"></span></p>
       <div id="pred-bars"></div>
     </section>
     <section class="panel" id="metrics">
@@ -85,13 +95,25 @@
     </section>
   </aside>
 </main>
-<footer class="timeline">
-  <button type="button" id="live" class="primary" aria-pressed="true">Ao vivo</button>
-  <button type="button" id="prev" aria-label="Quadro anterior">←</button>
-  <button type="button" id="next" aria-label="Próximo quadro">→</button>
+<footer class="player" aria-label="Controles do tempo">
+  <button type="button" id="pause" class="primary" title="Espaço">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path class="i-pause" d="M5 3h3.5v14H5zM11.5 3H15v14h-3.5z"/><path class="i-play" d="M5 2.8v14.4L17 10z"/></svg><span>Pausar</span>
+  </button>
+  <button type="button" id="step">Avançar 1 passo</button>
+  <span class="group"><button type="button" id="prev" class="icon" aria-label="Quadro anterior" title="Seta para a esquerda">←</button>
+  <button type="button" id="next" class="icon" aria-label="Próximo quadro" title="Seta para a direita">→</button></span>
   <input type="range" id="scrub" min="0" max="0" value="0" aria-label="Linha do tempo">
-  <span id="frame-label" class="muted"></span>
-  <button type="button" id="replay">Animar o fluxo</button>
+  <span id="frame-label"></span>
+  <button type="button" id="live" aria-pressed="true" title="Acompanhar o quadro mais novo">Ao vivo</button>
+  <button type="button" id="flow" aria-pressed="true" title="Mostra o caminho dos dados e do gradiente. É uma ilustração, mais lenta que o cálculo real.">Animação</button>
+  <label class="muted">Velocidade
+    <select id="speed">
+      <option value="0">Máxima</option>
+      <option value="0.2">5 passos/s</option>
+      <option value="1">1 passo/s</option>
+      <option value="3">1 passo a cada 3 s</option>
+    </select>
+  </label>
 </footer>
 <div id="tip" role="tooltip" hidden></div>
 <script type="module" src="app.js"></script>

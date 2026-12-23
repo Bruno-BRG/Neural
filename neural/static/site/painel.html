@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Treinos · Neural</title>
+<link rel="icon" href="data:,">
+<script>
+  // Antes do primeiro desenho, para a tela não piscar com o tema errado. O padrão é o escuro.
+  document.documentElement.dataset.theme = (() => { try { return localStorage.neuralTheme; } catch { return null; } })() ?? "dark";
+</script>
+<link rel="preload" href="/font.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body class="site">
+<header class="bar">
+  <a class="logo" href="/">Neural</a>
+  <span class="muted" id="who"></span>
+  <button type="button" id="leave">Sair</button>
+</header>
+<main>
+  <div class="title-row"><h1>Treinos</h1></div>
+  <p class="error" id="error" role="alert" hidden></p>
+  <div id="runs" aria-live="polite"></div>
+  <section class="panel connect">
+    <h2>Conectar um treino</h2>
+    <ol class="steps-list">
+      <li>
+        <h3>1. Crie a sua chave</h3>
+        <p class="muted" id="key-note"></p>
+        <div class="key" id="key-box" hidden><code id="key"></code><button type="button" id="copy-key">Copiar</button></div>
+        <p><button type="button" id="new-key" class="primary">Criar chave</button></p>
+      </li>
+      <li>
+        <h3>2. Abra o notebook no Google Colab</h3>
+        <p class="muted">Baixe o notebook da EEGNet. No <a href="https://colab.research.google.com/#create=false" target="_blank" rel="noopener">Colab</a>, use Arquivo e depois Fazer upload de notebook.</p>
+        <p><a class="button" href="/eegnet_colab.ipynb" download>Baixar notebook</a></p>
+      </li>
+      <li>
+        <h3>Ou use com a sua rede</h3>
+        <pre><code id="snippet"></code></pre>
+        <p><button type="button" id="copy-code">Copiar código</button></p>
+      </li>
+    </ol>
+  </section>
+  <details class="panel account">
+    <summary>Conta</summary>
+    <form id="password">
+      <label class="field"><span>Senha atual</span><input name="old" type="password" autocomplete="current-password" required></label>
+      <label class="field"><span>Senha nova</span><input name="new" type="password" autocomplete="new-password" minlength="10" required></label>
+      <button>Trocar senha</button>
+    </form>
+    <form id="erase">
+      <label class="field"><span>Senha, para apagar a conta e todos os treinos</span><input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="danger">Apagar conta</button>
+    </form>
+    <p class="error" id="account-error" role="alert" hidden></p>
+  </details>
+  <dialog id="ask"><h2 id="ask-title"></h2><p id="ask-text"></p><div class="actions"><button type="button" id="ask-no">Cancelar</button><button type="button" id="ask-yes" class="primary"></button></div></dialog>
+</main>
+<script type="module" src="/site.js"></script>
+</body>
+</html>

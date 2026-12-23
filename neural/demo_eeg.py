@@ -5,7 +5,7 @@ Rede: EEGNet. Entrada: 16 eletrodos da região motora. Saída: um só valor, de 
 Dados reais: EEG Motor Movement/Imagery Dataset, PhysioNet (Schalk et al., 2004; Goldberger et
 al., 2000), licença ODC-By 1.0. O exemplo baixa cerca de 300 MB na primeira vez.
 
-    python exemplos/eeg.py
+    python -m neural.demo_eeg
 """
 
 import argparse
@@ -142,6 +142,7 @@ def main():
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--delay", type=float, default=0, help="segundos entre os passos")
+    ap.add_argument("--connect", help="endereço do site Neural (a chave vem de NEURAL_KEY)")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-ui", action="store_true", help="só treina e mostra o acerto")
     args = ap.parse_args()
@@ -154,7 +155,7 @@ def main():
     w = None
     if not args.no_ui:
         w = neural.watch(model, optimizer, title="EEGNet · mão esquerda ou direita", labels=LABELS,
-                         inputs=CHANNELS, port=args.port, open_browser=not args.no_browser)
+                         inputs=CHANNELS, connect=args.connect, port=args.port, open_browser=not args.no_browser)
         w.playground(samples=list(zip(xt, yt)))
         w.store.set(delay=args.delay)
     try:

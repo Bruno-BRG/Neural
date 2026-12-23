@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neural: veja sua rede neural por dentro</title>
+<meta name="description" content="Acompanhe ao vivo cada neurônio da sua rede PyTorch ou Keras, do Google Colab ou do seu computador.">
+<link rel="icon" href="data:,">
+<script>
+  // Antes do primeiro desenho, para a tela não piscar com o tema errado. O padrão é o escuro.
+  document.documentElement.dataset.theme = (() => { try { return localStorage.neuralTheme; } catch { return null; } })() ?? "dark";
+</script>
+<link rel="preload" href="/font.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body class="site">
+<header class="bar">
+  <a class="logo" href="/">Neural</a>
+  <a class="button" id="enter" href="/entrar">Entrar</a>
+</header>
+<main>
+  <section class="intro">
+    <h1>Veja sua rede neural pensar</h1>
+    <p>Treine no Google Colab ou no seu computador. Acompanhe aqui cada neurônio, cada peso e cada etapa, ao vivo.</p>
+    <div class="actions">
+      <a class="button primary big" id="begin" href="/entrar">Conectar um treino</a>
+      <a class="button big" id="demo" hidden>Ver um treino de exemplo</a>
+    </div>
+  </section>
+  <figure>
+    <img src="/hero.webp" width="1625" height="1235" alt="Uma EEGNet em 3D: 16 eletrodos à esquerda, quatro camadas de filtros com as ondas de cada canal e a resposta Direita no fim.">
+    <figcaption>Uma EEGNet lê 16 eletrodos e responde qual mão a pessoa imagina mover. Cada placa é um neurônio, com a onda real dele.</figcaption>
+  </figure>
+  <section class="split">
+    <div>
+      <h2>Três linhas no seu notebook</h2>
+      <p>O treino continua no seu Colab. Ele envia ao site só o que a tela mostra, e nunca espera a rede.</p>
+    </div>
+    <pre><code>w = neural.watch(model, optimizer, connect="<span id="origin">https://…</span>")
+with w:
+    treinar(model)      # o seu código, sem mudanças</code></pre>
+  </section>
+  <section class="split">
+    <h2>O que você vê em cada passo</h2>
+    <ul class="sees">
+      <li><b>Neurônios e ligações</b> com o valor real, em 3D, em colunas ou em teia.</li>
+      <li><b>Ativações, dropout e normalização</b>, antes e depois de cada etapa.</li>
+      <li><b>Gradientes e pesos</b> de cada camada, com alerta quando algo sai do normal.</li>
+      <li><b>Pausa e passo a passo</b> do treino, direto do navegador ou do celular.</li>
+      <li><b>PyTorch e Keras</b>, em redes densas, convolucionais, recorrentes e Transformers.</li>
+    </ul>
+  </section>
+</main>
+<script type="module" src="/site.js"></script>
+</body>
+</html>

@@ -7,6 +7,9 @@ from collections import OrderedDict, deque
 
 
 class Store:
+    missing = "Este quadro já saiu da memória."  # resposta quando não há o detalhe pedido
+    closed = False
+
     def __init__(self, title, max_frames=300, max_bytes=256 * 2**20):
         self.cond = threading.Condition()
         self.title = title
@@ -66,6 +69,32 @@ class Store:
                 setattr(self, k, v)
             self.cond.notify_all()
 
+    def control(self, body):
+        """Pausa, câmera lenta e avanço de um passo. ValueError se o atraso não for um número."""
+        delay = None
+        if "delay" in body:
+            try:
+                delay = min(max(float(body["delay"]), 0.0), 60.0)
+            except (TypeError, ValueError):
+                raise ValueError("atraso inválido") from None
+        with self.cond:
+            if "paused" in body:
+                self.paused = bool(body["paused"])
+                self.allowed = 0
+            if delay is not None:
+                self.delay = delay
+            if body.get("step"):
+                self.paused = True
+                self.allowed += 1
+            self.cond.notify_all()
+            return self.status()
+
+    def ask(self, request):
+        """Pede uma inferência à thread do modelo."""
+        with self.cond:
+            self.requests.append(request)
+            self.cond.notify_all()
+
     # ---------- leitura ----------
     def status(self):
         return {"title": self.title, "state": self.state, "error": self.error,
@@ -73,14 +102,17 @@ class Store:
                 "rate": self.rate, "playground": self.playground, "note": self.note,
                 "oldest": next(iter(self.frames), 0)}
 
-    def stream(self, stopped):
-        """Gera as novidades para um cliente. Junta o que chegou desde o último envio."""
+    def stream(self, stopped, extra=None):
+        """Gera as novidades para um cliente. Junta o que chegou desde o último envio.
+
+        extra: campos a mais no estado, só para este cliente.
+        """
         sent_graphs, frame_seq, metric_seq, last_status = set(), 0, 0, None
         beat = time.monotonic()
         while not stopped():
             out = []
             with self.cond:
-                status = json.dumps(self.status())
+                status = json.dumps({**self.status(), **(extra or {})})
                 if status != last_status:
                     out.append(("status", status))
                     last_status = status

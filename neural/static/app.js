@@ -16,12 +16,12 @@ async function post(path, body) {
   return data;
 }
 async function control(body) {
-  try { st.status = await post("/api/control", body); renderStatus(); }
+  try { st.status = await post("api/control", body); renderStatus(); }
   catch (e) { banner(`O comando falhou: ${e.message}`); }
 }
 function banner(text) { $("banner").textContent = text ?? ""; $("banner").hidden = !text; }
 
-const events = new EventSource("/api/events");
+const events = new EventSource("api/events");
 const on = (name, fn) => events.addEventListener(name, (e) => fn(JSON.parse(e.data)));
 events.onopen = () => {
   // Uma nova conexão reenvia todo o estado.
@@ -113,18 +113,20 @@ function renderStatus() {
   $("title").textContent = v.title;
   document.title = `${v.title} · Neural`;
   const active = ["waiting", "running"].includes(v.state) && !st.disconnected;
-  $("state").textContent = st.disconnected ? "Sem conexão com o programa"
+  $("state").textContent = st.disconnected ? (v.site ? "Sem conexão com o site" : "Sem conexão com o programa")
     : v.paused && active ? "Em pausa"
-    : { waiting: "Aguardando o modelo", running: "Em execução", finished: "Execução concluída", error: "Execução com erro" }[v.state];
-  $("state").className = `state ${st.disconnected || v.state === "error" ? "bad" : active && !v.paused && v.state === "running" ? "run" : ""}`;
+    : { waiting: "Aguardando o modelo", running: "Em execução", finished: "Execução concluída", error: "Execução com erro", lost: "O treino parou de enviar dados", stopped: "Treino encerrado" }[v.state];
+  $("state").className = `state ${st.disconnected || ["error", "lost"].includes(v.state) ? "bad" : active && !v.paused && v.state === "running" ? "run" : ""}`;
   $("pause").lastElementChild.textContent = v.paused ? "Continuar" : "Pausar";
   $("pause").classList.toggle("paused", v.paused);
   $("pause").setAttribute("aria-label", v.paused ? "Continuar" : "Pausar");
-  for (const id of ["pause", "step", "speed"]) $(id).disabled = !active;
+  for (const id of ["pause", "step", "speed"]) $(id).disabled = !active || v.readonly;
   const opt = [...$("speed").options].find((o) => +o.value === v.delay);
   if (opt) $("speed").value = opt.value;
-  banner(st.disconnected ? "O programa Python parou ou a conexão caiu. Os dados na tela são os últimos recebidos." : v.error);
-  $("playground").hidden = st.mode !== "infer" || !v.playground;
+  $("back").hidden = !v.site;
+  if (v.readonly) { $("back").href = "/"; $("back").textContent = "Neural"; }
+  banner(st.disconnected && v.site ? "A conexão com o site caiu. A página tenta de novo sozinha." : st.disconnected ? "O programa Python parou ou a conexão caiu. Os dados na tela são os últimos recebidos." : v.error);
+  $("playground").hidden = st.mode !== "infer" || !v.playground || v.online === false || v.readonly;
   renderNote();
   if (v.playground) setupPlayground(v.playground);
   renderFacts();
@@ -288,7 +290,7 @@ async function loadDetail() {
   const { seq } = st.frame, node = st.view === "web" ? "@web" : st.node;
   try {
     if (st.detail?.seq !== seq || st.detail.node !== node) {
-      const r = await fetch(`/api/detail?seq=${seq}&node=${encodeURIComponent(node)}`);
+      const r = await fetch(`api/detail?seq=${seq}&node=${encodeURIComponent(node)}`);
       const data = await r.json();
       st.detail = { seq, node, data: r.ok ? data : null, error: r.ok ? null : data.error };
     }
@@ -463,7 +465,7 @@ async function infer(body, animate = false) {
   if (sending) { again = body; return; } // guarda só o pedido mais novo
   sending = true;
   try {
-    const { seq } = await post("/api/infer", body);
+    const { seq } = await post("api/infer", body);
     $("play-error").hidden = true;
     st.live = false; // mantém o resultado na tela mesmo se chegar outra inferência
     for (let i = 0; i < 40 && !st.frames.has(seq); i++) await new Promise((r) => setTimeout(r, 25));

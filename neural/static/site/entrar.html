@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entrar · Neural</title>
+<link rel="icon" href="data:,">
+<script>
+  // Antes do primeiro desenho, para a tela não piscar com o tema errado. O padrão é o escuro.
+  document.documentElement.dataset.theme = (() => { try { return localStorage.neuralTheme; } catch { return null; } })() ?? "dark";
+</script>
+<link rel="preload" href="/font.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body class="site">
+<header class="bar"><a class="logo" href="/">Neural</a></header>
+<main>
+  <div class="gate">
+    <h1 id="gate-title">Entrar</h1>
+    <div class="segmented" role="group" aria-label="Entrar ou criar conta">
+      <button type="button" data-gate="entrar" aria-pressed="true">Já tenho conta</button>
+      <button type="button" data-gate="criar" aria-pressed="false">Criar conta</button>
+    </div>
+    <form id="gate" class="panel">
+      <label class="field"><span>Usuário</span><input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label class="field"><span>Senha</span><input name="password" type="password" autocomplete="current-password" required><small id="rule" hidden>Use 10 caracteres ou mais.</small></label>
+      <label class="field" id="invite" hidden><span>Código de convite</span><input name="invite" autocomplete="off" spellcheck="false"><small>Quem administra o site tem este código.</small></label>
+      <button class="primary">Entrar</button>
+      <p class="error" id="gate-error" role="alert" hidden></p>
+    </form>
+  </div>
+</main>
+<script type="module" src="/site.js"></script>
+</body>
+</html>

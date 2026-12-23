@@ -11,6 +11,7 @@ from collections import deque
 import numpy as np
 
 from . import summary
+from .remote import Remote
 from .server import Server
 from .store import Store
 from .web import WebBuilder
@@ -66,7 +67,7 @@ class Watcher:
 
     def __init__(self, model, optimizer=None, *, title=None, labels=None, inputs=None,
                  host="127.0.0.1", port=8765, open_browser=True, max_fps=8,
-                 max_frames=300, max_bytes=256 * 2**20):
+                 max_frames=300, max_bytes=256 * 2**20, connect=None, key=None):
         self.model, self.optimizer = model, optimizer
         self.labels = [str(x) for x in labels] if labels is not None else None
         self.inputs = [str(x) for x in inputs] if inputs is not None else None
@@ -87,10 +88,13 @@ class Watcher:
         self._last_rate = 0.0
         self._last_seq = None
         self._play = None
-        try:
-            self.server = Server(self.store, host, port)
-        except OSError:
-            self.server = Server(self.store, host, 0)  # porta ocupada
+        if connect:
+            self.server, open_browser = Remote(self.store, connect, key), False
+        else:
+            try:
+                self.server = Server(self.store, host, port)
+            except OSError:
+                self.server = Server(self.store, host, 0)  # porta ocupada
         try:
             self._install()
         except BaseException:

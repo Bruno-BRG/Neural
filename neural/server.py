@@ -32,11 +32,11 @@ class Request:
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, store, host, port):
+    def __init__(self, store, host, port, handler=None):
         self.store = store
         self.local_only = host in LOCAL
         self.stopping = False
-        super().__init__((host, port), Handler)
+        super().__init__((host, port), handler or Handler)
         self.url = f"http://{'127.0.0.1' if self.local_only else host}:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True, name="neural-server").start()
 
@@ -45,8 +45,9 @@ class Server(ThreadingHTTPServer):
 
     def stop(self):
         self.stopping = True
-        with self.store.cond:
-            self.store.cond.notify_all()
+        if self.store is not None:
+            with self.store.cond:
+                self.store.cond.notify_all()
         self.shutdown()
         self.server_close()
 
@@ -80,35 +81,41 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "origem não permitida"})
         url = urlparse(self.path)
         if url.path in FILES:
-            name, ctype = FILES[url.path]
-            return self._send(200, (STATIC / name).read_bytes(), ctype)
+            return self._file(url.path)
         if url.path == "/api/events":
-            return self._events()
+            return self._events(self.server.store)
         if url.path == "/api/detail":
-            q = parse_qs(url.query)
-            try:
-                seq, node = int(q["seq"][0]), q["node"][0]
-            except (KeyError, ValueError):
-                return self._send(400, {"error": "parâmetros inválidos"})
-            detail = self.server.store.detail(seq, node)
-            if detail is None:
-                return self._send(404, {"error": "Este quadro já saiu da memória."})
-            return self._send(200, detail)
+            return self._detail(self.server.store, url.query)
         self._send(404, {"error": "não encontrado"})
 
-    def _events(self):
+    def _file(self, path):
+        name, ctype = FILES[path]
+        self._send(200, (STATIC / name).read_bytes(), ctype)
+
+    def _detail(self, store, query, **options):
+        q = parse_qs(query)
+        try:
+            seq, node = int(q["seq"][0]), q["node"][0]
+        except (KeyError, ValueError):
+            return self._send(400, {"error": "parâmetros inválidos"})
+        detail = store.detail(seq, node, **options)
+        if detail is None:
+            return self._send(404, {"error": store.missing})
+        self._send(200, detail)
+
+    def _events(self, store, extra=None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")  # um proxy não deve segurar os eventos
         self.end_headers()
-        for batch in self.server.store.stream(lambda: self.server.stopping):
+        for batch in store.stream(lambda: self.server.stopping or store.closed, extra):
             text = "".join(f"event: {k}\ndata: {v}\n\n" for k, v in batch) or ": ok\n\n"
             self.wfile.write(text.encode())
             self.wfile.flush()
 
-    def do_POST(self):
-        if not self._allowed():
-            return self._send(403, {"error": "origem não permitida"})
+    def _body(self):
+        """Corpo do pedido em JSON, ou None depois de responder com o erro."""
         if "application/json" not in self.headers.get("Content-Type", ""):
             return self._send(415, {"error": "envie JSON"})
         try:
@@ -118,41 +125,34 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError
+            return body
         except ValueError:
             return self._send(400, {"error": "JSON inválido"})
+
+    def do_POST(self):
+        if not self._allowed():
+            return self._send(403, {"error": "origem não permitida"})
+        body = self._body()
+        if body is None:
+            return
         path = urlparse(self.path).path
         if path == "/api/control":
-            return self._control(body)
+            return self._control(self.server.store, body)
         if path == "/api/infer":
-            return self._infer(body)
+            return self._infer(self.server.store, body)
         self._send(404, {"error": "não encontrado"})
 
-    def _control(self, body):
-        store = self.server.store
-        with store.cond:
-            if "paused" in body:
-                store.paused = bool(body["paused"])
-                store.allowed = 0
-            if "delay" in body:
-                try:
-                    store.delay = min(max(float(body["delay"]), 0.0), 60.0)
-                except (TypeError, ValueError):
-                    return self._send(400, {"error": "atraso inválido"})
-            if body.get("step"):
-                store.paused = True
-                store.allowed += 1
-            store.cond.notify_all()
-            status = store.status()
-        self._send(200, status)
+    def _control(self, store, body):
+        try:
+            self._send(200, store.control(body))
+        except ValueError as e:
+            self._send(400, {"error": str(e)})
 
-    def _infer(self, body):
-        store = self.server.store
+    def _infer(self, store, body):
         if store.playground is None:
             return self._send(409, {"error": "Este modelo não tem uma área de teste configurada."})
         req = Request(body)
-        with store.cond:
-            store.requests.append(req)
-            store.cond.notify_all()
+        store.ask(req)
         if not req.done.wait(REQUEST_TIMEOUT):
             req.cancelled = True
             return self._send(504, {"error": "O modelo está ocupado. Tente de novo."})

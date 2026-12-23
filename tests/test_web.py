@@ -294,7 +294,7 @@ def test_only_time_convolutions_have_waves(start):  # noqa: F811
 
 
 def test_eegnet_shows_electrodes_and_waves(start):  # noqa: F811
-    from exemplos.eeg import CHANNELS, LABELS, eegnet
+    from neural.demo_eeg import CHANNELS, LABELS, eegnet
     model = eegnet().eval()
     w = start(model, labels=LABELS, inputs=CHANNELS)
     x = torch.randn(1, 1, 16, 240)

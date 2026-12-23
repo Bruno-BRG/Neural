@@ -20,7 +20,7 @@ dev = ["pytest", "scikit-learn", "torch>=2.1", "tensorflow>=2.16"]
 packages = ["neural"]
 
 [tool.setuptools.package-data]
-neural = ["static/*"]
+neural = ["static/*", "static/site/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -58,6 +58,18 @@ O `model.fit` compila cada passo, e um passo compilado não mostra o que ocorre 
 isso, a ferramenta executa os passos capturados em modo eager. Os outros passos continuam
 compilados.
 
+### Google Colab, pelo site
+
+O treino roda no Colab e a tela aparece no seu site Neural, no computador ou no celular:
+
+```python
+w = neural.watch(model, optimizer, connect="https://seu-site.com", key="nk_...")
+```
+
+O painel do site cria a chave, mostra a linha do `pip install` e entrega um notebook pronto com a EEGNet.
+O treino só faz pedidos de saída e nunca espera a rede. Se a conexão cair, ele continua e envia as
+métricas depois. O mesmo vale para o Kaggle ou qualquer computador com internet.
+
 ### Inferência
 
 ```python
@@ -128,7 +140,7 @@ menos detalhe para caber na tela. No 3D, uma rede funda demais mostra só os nom
 ![EEGNet](docs/eeg.png)
 
 ```bash
-python exemplos/eeg.py
+python -m neural.demo_eeg
 ```
 
 O exemplo treina a EEGNet com EEG real de 16 eletrodos. A pessoa imagina fechar a mão esquerda ou a
@@ -162,6 +174,32 @@ grafos. Em um modelo com várias redes, como uma GAN, use um `neural.watch` para
 Camadas com mais de 1.024 neurônios mostram uma amostra regular. Entre camadas grandes, a ferramenta
 guarda as ligações mais fortes de cada neurônio.
 
+## O site
+
+```bash
+python -m neural.hub          # http://127.0.0.1:8000, com o código de convite no terminal
+```
+
+Para publicar, use o `Dockerfile`. O site precisa de **um só servidor**, sempre ligado, com um **disco
+permanente** na pasta `/data` e com HTTPS na frente. No Railway: crie um serviço com este repositório,
+adicione um volume em `/data` e gere um domínio.
+
+| Variável | Uso |
+|---|---|
+| `NEURAL_INVITE` | código para criar conta. Sem ela, o site cria um código e mostra no log |
+| `NEURAL_SIGNUP=open` | qualquer pessoa cria conta |
+| `NEURAL_DEMO` | id de um treino público, para o botão da página inicial |
+| `NEURAL_DATA`, `HOST`, `PORT` | pasta dos dados e endereço |
+
+- O site recebe os resumos das camadas, as métricas e a **primeira amostra** dos quadros enviados. Ele
+  não recebe o conjunto de dados nem um arquivo do modelo. Com dados de pacientes, confira antes se
+  você pode enviar essa amostra.
+- Cada treino guarda os últimos 120 quadros, até 48 MB, e 20.000 valores de métricas. Cada conta tem até
+  40 treinos.
+- Um treino é privado. O botão **Compartilhar** cria um link em que as outras pessoas só veem.
+- Sem e-mail, não há recuperação de senha pela página. Use `python -m neural.hub reset <usuário>`.
+- Quem tem uma conta pode baixar o pacote `neural`, com o código-fonte dele.
+
 ## Limites
 
 - TensorFlow: a ferramenta precisa do Keras 3 (TensorFlow 2.16 ou mais novo). Ela não aceita Keras
@@ -183,7 +221,7 @@ guarda as ligações mais fortes de cada neurônio.
   dispositivos, não há captura.
 - Se o treino estiver em pausa e você fechar o navegador, ele continua em pausa. Abra o endereço
   de novo para continuar.
-- O servidor aceita só conexões do seu computador. Ele não tem senha: não use `host="0.0.0.0"` em
+- Sem `connect`, o servidor aceita só conexões do seu computador. Ele não tem senha: não use `host="0.0.0.0"` em
   uma rede que você não controla.
 
 ## Desenvolvimento

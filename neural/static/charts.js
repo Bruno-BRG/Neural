@@ -88,6 +88,54 @@ export function signed(m) {
   for (let i = 0; i < Math.min(out.length, m.count); i++) out[i] = m.lo < 0 ? px[i] / 127.5 - 1 : px[i] / 255;
   return out;
 }
+// Onda de cada canal como imagem: a altura e a cor são o valor real.
+const SIDE = 96;
+export const WAVE_SHOWN = 80; // amostras no quadro; mais que isso vira um borrão
+export function waveValues(m, k) {
+  const px = pixels(m);
+  return Array.from({ length: m.w }, (_, i) => m.lo + (px[k * m.w + i] / 255) * (m.hi - m.lo));
+}
+// Escala comum da camada. Um pico isolado sai do quadro, para o resto continuar visível.
+function waveTop(m) {
+  const px = pixels(m), v = Array.from(px, (p) => Math.abs(m.lo + (p / 255) * (m.hi - m.lo))).sort((a, b) => a - b);
+  return v[Math.floor(v.length * .985)] || v.at(-1) || 1;
+}
+const clip = (v) => Math.max(-1, Math.min(1, v));
+export function waveImages(m) {
+  const out = { n: m.n, w: SIDE, h: SIDE, count: m.n * SIDE * SIDE, lo: -1, hi: 1 }, px = new Uint8Array(out.count).fill(128);
+  const top = waveTop(m), small = m.n > 30, wide = small ? 4.2 : 2.4, last = Math.min(m.w, small ? WAVE_SHOWN / 2 : WAVE_SHOWN) - 1, pad = 7, mid = (SIDE - 1) / 2;
+  for (let k = 0; k < m.n; k++) {
+    const v = waveValues(m, k), at = (x) => { const t = Math.max(0, Math.min(1, (x - pad) / (SIDE - 1 - 2 * pad))) * last, i = Math.min(last - 1, Math.floor(t)); return clip((v[i] + (v[i + 1] - v[i]) * (t - i)) / top); };
+    for (let x = pad; x < SIDE - pad; x++) {
+      const a = at(x - .5), b = at(x + .5), y0 = mid - Math.max(a, b) * (mid - pad), y1 = mid - Math.min(a, b) * (mid - pad), value = (a + b) / 2;
+      const tone = 127 * (.68 + .32 * Math.abs(value)) * (value < 0 ? -1 : 1);
+      for (let y = Math.floor(y0 - wide); y <= Math.ceil(y1 + wide); y++) {
+        const cover = Math.max(0, Math.min(1, wide - Math.max(y0 - y, y - y1, 0)));
+        px[(k * SIDE + y) * SIDE + x] = Math.round(128 + tone * cover);
+      }
+    }
+  }
+  cache.set(out, px);
+  return out;
+}
+// Traçado de EEG: uma linha por eletrodo, todas em uma só imagem.
+export function tracingImage(m) {
+  const side = 512, out = { n: 1, w: side, h: side, count: side * side, lo: -1, hi: 1 }, px = new Uint8Array(out.count).fill(128);
+  const left = 70, right = side - 14, row = (side - 24) / m.n, top = waveTop(m), wide = 3, last = Math.min(m.w, WAVE_SHOWN) - 1;
+  for (let k = 0; k < m.n; k++) {
+    const v = waveValues(m, k), mid = 12 + (k + .5) * row, at = (x) => { const t = Math.max(0, Math.min(1, (x - left) / (right - left))) * last, i = Math.min(last - 1, Math.floor(t)); return clip((v[i] + (v[i + 1] - v[i]) * (t - i)) / top); };
+    for (let x = left; x < right; x++) {
+      const a = at(x - .5), b = at(x + .5), y0 = mid - Math.max(a, b) * row * .62, y1 = mid - Math.min(a, b) * row * .62, value = (a + b) / 2;
+      const tone = 127 * (.68 + .32 * Math.abs(value)) * (value < 0 ? -1 : 1);
+      for (let y = Math.max(0, Math.floor(y0 - wide)); y <= Math.min(side - 1, Math.ceil(y1 + wide)); y++) {
+        const cover = Math.max(0, Math.min(1, wide - Math.max(y0 - y, y - y1, 0)));
+        if (cover) px[y * side + x] = Math.round(128 + tone * cover);
+      }
+    }
+  }
+  cache.set(out, px);
+  return out;
+}
 export function paint(canvas, m, k = 0) {
   const px = pixels(m), lut = m.lo < 0 ? luts.div : luts.seq, size = m.w * m.h;
   if (canvas.width !== m.w || canvas.height !== m.h) { canvas.width = m.w; canvas.height = m.h; }

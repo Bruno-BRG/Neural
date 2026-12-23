@@ -24,7 +24,9 @@ def watch(model, optimizer=None, **options):
 
     Opções:
         title:        nome mostrado na interface.
-        labels:       nomes das classes. Ativa o painel de previsão (softmax).
+        labels:       nomes das classes. Ativa o painel de previsão. Com dois nomes, a rede pode
+                      terminar em um só valor: a chance da segunda classe.
+        inputs:       nomes dos neurônios da entrada, por exemplo os eletrodos de um EEG.
         host, port:   endereço do servidor. Porta 0 escolhe uma porta livre.
         open_browser: abre o navegador ao iniciar.
         max_fps:      limite de quadros completos por segundo.

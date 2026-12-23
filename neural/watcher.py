@@ -64,11 +64,12 @@ class Watcher:
 
     note = None  # aviso mostrado na interface
 
-    def __init__(self, model, optimizer=None, *, title=None, labels=None,
+    def __init__(self, model, optimizer=None, *, title=None, labels=None, inputs=None,
                  host="127.0.0.1", port=8765, open_browser=True, max_fps=8,
                  max_frames=300, max_bytes=256 * 2**20):
         self.model, self.optimizer = model, optimizer
         self.labels = [str(x) for x in labels] if labels is not None else None
+        self.inputs = [str(x) for x in inputs] if inputs is not None else None
         self.store = Store(title or type(model).__name__, max_frames, max_bytes)
         self.store.note = self.note
         self._interval = 1 / max_fps
@@ -233,8 +234,9 @@ class Watcher:
         rec.t_forward = time.perf_counter()
         rec.phases["forward"] = (rec.t_forward - rec.t_start - rec.overhead) * 1e3
         self._node(rec, "output", "Saída", "output", sources, array)
-        rec.output = self._prediction(array)
-        rec.details["@web"] = {**rec.web.payload(), "labels": self.labels} if rec.web else None
+        rec.output = self._prediction(array, rec.web)
+        rec.details["@web"] = ({**rec.web.payload(), "labels": self.labels, "inputs": self.inputs}
+                               if rec.web else None)
         rec.t_forward = time.perf_counter()
         if rec.mode == "infer":
             self._publish(rec)
@@ -359,8 +361,10 @@ class Watcher:
             elif data["pgrad"] > EXPLODING:
                 alerts.append(["warning", f"Gradiente muito alto (norma {data['pgrad']:.1e})"])
 
-    def _prediction(self, array):
+    def _prediction(self, array, web):
         """Previsão da primeira amostra, só quando o usuário informou as classes."""
+        if self.labels and len(self.labels) == 2 and tuple(array.shape[1:]) in ((), (1,)):
+            return self._binary(float(array.first().reshape(-1)[0]), web)
         if not self.labels or len(array.shape) != 2 or array.shape[1] != len(self.labels):
             return None
         row = array.first().astype(np.float64)
@@ -374,6 +378,17 @@ class Watcher:
             prob = np.exp(row - row.max())
             prob /= prob.sum()
         return [[self.labels[i], float(prob[i])] for i in np.argsort(-prob)[:10]]
+
+    def _binary(self, value, web):
+        """Um só valor no fim: a chance da segunda classe. Sem sigmoide na rede, é um logit."""
+        if not math.isfinite(value):
+            return None
+        last = web.columns[web.of["output"]].steps if web else []
+        if not any(s["type"].lower().startswith("sigmoid") for s in last):
+            value = 1 / (1 + math.exp(-min(max(value, -500), 500)))
+        value = min(max(value, 0.0), 1.0)
+        pair = [[self.labels[1], value], [self.labels[0], 1 - value]]
+        return sorted(pair, key=lambda p: -p[1])
 
     def _publish(self, rec):
         rec.open = False

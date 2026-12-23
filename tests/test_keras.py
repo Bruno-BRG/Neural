@@ -298,3 +298,15 @@ def test_steps_inside_layers(start):  # noqa: F811
     assert 5 < sum(v == 1 for v in drop["off"]) < 35
     assert model.get_layer("d").activation is keras.activations.tanh
     assert "activation" in vars(model.get_layer("d"))
+
+
+def test_signal_in_keras(start):  # noqa: F811
+    model = keras.Sequential([keras.Input((60, 16)), keras.layers.Conv1D(8, 5, activation="elu"),
+                              keras.layers.Flatten(), keras.layers.Dense(1, activation="sigmoid")])
+    w = start(model, labels=["Esquerda", "Direita"])
+    x = np.random.default_rng(0).normal(size=(2, 60, 16)).astype("float32")
+    chance = model(x, training=False).numpy()[0, 0]
+    assert dict(last(w)[0]["prediction"])["Direita"] == pytest.approx(chance, abs=1e-5)
+    cols, _ = web_of(w)
+    waves = [c["wave"] and (c["wave"]["n"], c["wave"]["w"]) for c in cols.values()]
+    assert waves == [(16, 60), (8, 56), None]

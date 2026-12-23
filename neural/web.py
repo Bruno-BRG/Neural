@@ -15,6 +15,7 @@ MAX_UNITS = 1024     # neurônios enviados por coluna
 MAX_LINKS = 6000     # ligações enviadas por par de colunas
 MAX_IMAGES = 64
 IMAGE_SIDE = 28
+WAVE_POINTS = 256    # amostras enviadas da onda de cada canal
 CURVE_POINTS = 48    # pontos da curva de uma ativação
 ACTIVATIONS = {
     "relu", "relu6", "leakyrelu", "prelu", "rrelu", "elu", "selu", "celu", "gelu", "silu", "swish",
@@ -88,6 +89,17 @@ def _curve(x, y):
     return {"x": _round(x[at]), "y": _round(y[at])}
 
 
+def _wave(t):
+    """Sinais [canais, tempo]. Em um sinal longo, guarda o mínimo e o máximo de cada trecho."""
+    n = t.shape[1]
+    if n > WAVE_POINTS:
+        parts = [t[:, a[0]:a[-1] + 1] for a in np.array_split(np.arange(n), WAVE_POINTS // 2)]
+        ends = [np.stack([p.argmin(1), p.argmax(1)], 1) for p in parts]
+        t = np.concatenate([np.take_along_axis(p, np.sort(e, 1), 1)
+                            for p, e in zip(parts, ends)], 1)
+    return summary.encode(t[:, None], "wave", len(t)) | {"length": n}
+
+
 def _clean(a):
     return np.nan_to_num(a, nan=0.0, posinf=0.0, neginf=0.0)
 
@@ -102,6 +114,7 @@ class Column:
         self.depth, self.total = depth, total
         self.nodes, self.steps = [nid], []
         self.sample = None
+        self.signal = False  # entrada ou saída de uma convolução no tempo
         self.update(sample, total)
 
     def update(self, sample, total):
@@ -148,7 +161,7 @@ class Column:
 
     def payload(self):
         out = {"id": self.id, "type": self.type, "count": self.count, "depth": self.depth,
-               "nodes": self.nodes, "values": None, "images": None}
+               "nodes": self.nodes, "values": None, "images": None, "wave": None, "rows": None}
         idx = self.index()
         out["steps"] = self._steps(idx)
         out["index"] = idx.tolist() if idx is not None else None
@@ -157,9 +170,18 @@ class Column:
         t = self.sample
         values = _unit_values(t, self.axis)
         out["values"] = _round(values if idx is None else values[idx])
+        if (self.type == "Entrada" and t.ndim == 3 and t.shape[0] == 1 and 1 < t.shape[1] <= MAX_IMAGES
+                and t.shape[2] >= 4 * t.shape[1]):
+            out["rows"] = _wave(t[0])  # sinal em forma de imagem: [1, canais, tempo]
+        if t.ndim == 3 and self.axis == 0 and min(t.shape[1:]) == 1 < max(t.shape[1:]):
+            t, signal = t.reshape(len(t), -1), True  # imagem de uma linha: é um sinal
+        else:
+            signal = self.signal
         if t.ndim == 3 and self.axis == 0 and self.count <= MAX_IMAGES and min(t.shape[1:]) > 1:
             t = summary.sample(summary.sample(t, 1, IMAGE_SIDE), 2, IMAGE_SIDE)
             out["images"] = summary.encode(t, "channels", self.count)
+        elif signal and t.ndim == 2 and self.count <= MAX_IMAGES and t.shape[1 - self.axis] > 3:
+            out["wave"] = _wave(t if self.axis == 0 else t.T)
         return out
 
 
@@ -198,6 +220,9 @@ class WebBuilder:
         count = sample.shape[-1 if last else 0]
         depth = max((self.columns[o].depth for o in origins), default=-1) + 1
         dst = self.columns[nid] = Column(nid, kind_name, count, last, sample, total, depth)
+        if kind_name.lower().startswith(("conv1d", "depthwiseconv1d", "separableconv1d")):
+            for col in (dst, *(self.columns[o] for o in origins)):
+                col.signal = True
         if via:
             dst.step(nid, via, raw, sample, total)
         self.of[nid] = nid

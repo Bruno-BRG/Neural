@@ -297,7 +297,7 @@ async function loadDetail() {
   if (!st.frame) return;
   // Durante o carregamento o usuário pode ter mudado de camada ou de quadro.
   if (st.view === "web" && node === "@web") {
-    if (st.detail.error) web.clear(st.detail.error); else web.update(st.detail.data, st.graphs.get(st.frame.graph).id);
+    if (st.detail.error) web.clear(st.detail.error); else web.update(st.detail.data, st.graphs.get(st.frame.graph).id, st.frame.prediction);
     if (st.frame.seq !== seq) loadDetail();
     return;
   }
@@ -412,7 +412,7 @@ function renderPrediction() {
   $("prediction").hidden = !p || st.mode !== "infer";
   if ($("prediction").hidden) return;
   $("pred-note").textContent = info?.label != null ? `Amostra ${info.index}, classe correta: ${info.label}`
-    : st.frame.origin === "model" ? "Primeira amostra do lote" : "Softmax da saída";
+    : st.frame.origin === "model" ? "Primeira amostra do lote" : "Probabilidades da saída";
   const top = p[0][0];
   $("pred-top").textContent = top; $("pred-top").className = String(top).length > 4 ? "long" : "";
   $("pred-sure").textContent = `com ${num(+(p[0][1] * 100).toFixed(1))}% de confiança`;
@@ -508,12 +508,13 @@ $("speed").onchange = (e) => control({ delay: +e.target.value });
 $("compare").onchange = renderCompare;
 $("theme").onclick = () => smooth(toggleTheme);
 onTheme(() => {
-  if (st.view === "web" && st.detail?.data && st.frame) web.update(st.detail.data, st.frame.graph); else web.draw();
+  if (st.view === "web" && st.detail?.data && st.frame) web.update(st.detail.data, st.frame.graph, st.frame.prediction); else web.draw();
   if (!st.frame) return;
   renderGraph();
   if (st.view === "layers" && st.detail?.data) renderDetail(st.frame);
 });
 addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && ["web-unit", "web-column"].includes(e.target.id)) { e.target.blur(); web.release(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest("input, select, textarea")) return;
   if (e.key === " " && !e.target.closest("button") && !$("pause").disabled) { e.preventDefault(); $("pause").click(); }
   else if (e.key === "ArrowLeft" && st.frame) move(-1);

@@ -263,3 +263,47 @@ def test_normalization_step_shows_the_spread(start):  # noqa: F811
     w.model(torch.randn(2, 4) * 9)
     before, after = web_of(w)[0]["0"]["steps"][0]["std"]
     assert after == pytest.approx(1, abs=0.02) and before != pytest.approx(1, abs=0.02)
+
+
+@pytest.mark.parametrize("sigmoid", [True, False])
+def test_signal_with_one_binary_output(start, sigmoid):  # noqa: F811
+    layers = [nn.Conv1d(16, 8, 5), nn.ELU(), nn.Flatten(), nn.Linear(8 * 596, 1)]
+    model = nn.Sequential(*layers, *[nn.Sigmoid()] * sigmoid).eval()
+    names = [f"E{i}" for i in range(16)]
+    w = start(model, labels=["Esquerda", "Direita"], inputs=names)
+    x = torch.randn(2, 16, 600)
+    with torch.no_grad():
+        out = model(x)[0].item()
+    chance = out if sigmoid else torch.tensor(out).sigmoid().item()
+    prediction = dict(last(w)[0]["prediction"])
+    assert prediction["Direita"] == pytest.approx(chance, abs=1e-5)
+    assert prediction["Esquerda"] == pytest.approx(1 - chance, abs=1e-5)
+    cols, _ = web_of(w)
+    wave = cols["input"]["wave"]
+    assert (wave["n"], wave["w"], wave["length"]) == (16, 256, 600)
+    assert wave["hi"] == pytest.approx(x[0].abs().max().item(), rel=1e-4)  # o pico não se perde
+    assert cols["0"]["wave"]["n"] == 8 and cols["3"]["wave"] is None
+
+
+def test_only_time_convolutions_have_waves(start):  # noqa: F811
+    model = build("transformer").eval()
+    w = start(model)
+    with torch.no_grad():
+        model(torch.randn(1, 1, 28, 28))
+    assert all(c["wave"] is None for c in web_of(w)[0].values())
+
+
+def test_eegnet_shows_electrodes_and_waves(start):  # noqa: F811
+    from exemplos.eeg import CHANNELS, LABELS, eegnet
+    model = eegnet().eval()
+    w = start(model, labels=LABELS, inputs=CHANNELS)
+    x = torch.randn(1, 1, 16, 240)
+    with torch.no_grad():
+        chance = model(x).item()
+    assert dict(last(w)[0]["prediction"])["Direita"] == pytest.approx(chance, abs=1e-5)
+    cols, links = web_of(w)
+    assert [c["count"] for c in cols.values()] == [1, 16, 64, 64, 64, 1]
+    rows = cols["input"]["rows"]
+    assert (rows["n"], rows["w"]) == (16, 240) and cols["input"]["images"]
+    assert cols["temporal"]["images"] and cols["espacial"]["wave"]["w"] == 60
+    assert all("w" in link for link in links.values())  # toda ligação tem um peso real

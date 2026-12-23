@@ -123,6 +123,23 @@ No **3D** e na **Teia**, cada camada tem um cartão com essas etapas, ligado a e
 neurônios da camada; σ é o desvio padrão. Clique em um cartão para escolher a camada. Em redes fundas, os cartões mostram
 menos detalhe para caber na tela. No 3D, uma rede funda demais mostra só os nomes.
 
+### Sinais: EEG com a EEGNet
+
+![EEGNet](docs/eeg.png)
+
+```bash
+python exemplos/eeg.py
+```
+
+O exemplo treina a EEGNet com EEG real de 16 eletrodos. A pessoa imagina fechar a mão esquerda ou a
+direita, e a rede termina em um só valor binário. Com 40 pessoas e 10 épocas, a rede acerta cerca de
+65% dos trechos de uma gravação que ela não viu; o acaso acerta 50%. Os dados são do EEG Motor
+Movement/Imagery Dataset, da PhysioNet (ODC-By 1.0).
+
+Em uma rede sua, use `inputs=["C3", "C4", ...]` para mostrar o nome dos eletrodos e
+`labels=["Esquerda", "Direita"]` para mostrar a previsão. Cada canal de um sinal mostra a própria onda;
+clique em uma placa para ver a onda inteira.
+
 | Tipo de camada | O que é um neurônio | O que a ligação mostra |
 |---|---|---|
 | Linear, Dense, `x @ W` | cada valor | o peso exato |

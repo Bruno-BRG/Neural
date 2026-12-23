@@ -1,5 +1,5 @@
 // Teia: cada neurônio é um ponto; cada ligação é uma linha com o valor real.
-import { divColor, h, hideTip, int, num, paint, s as svg, showTip } from "./charts.js";
+import { divColor, h, hideTip, int, num, paint, s as svg, showTip, tracingImage, waveImages, waveValues, WAVE_SHOWN } from "./charts.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -45,7 +45,7 @@ export function createWeb({ onFocus, onOpen }) {
     const style = getComputedStyle(document.documentElement);
     for (const k of ["ink", "ink-2", "axis", "surface", "grid", "blue", "neg", "orange"]) tokens[k] = style.getPropertyValue(`--${k}`).trim();
   }
-  const unitName = (c, i) => int(c.index ? c.index[i] : i);
+  const unitName = (c, i) => c.tags?.[i] ?? int(c.index ? c.index[i] : i);
   const label = (c) => (c.type === "Entrada" || c.id === c.type ? c.type : c.id.startsWith(`${c.type}#`) ? c.id : `${c.type} ${c.id}`);
   const isOff = (c, i) => c.steps.some((t) => t.off?.[i] > .999); // o dropout zerou o neurônio inteiro
   const plainName = (t) => t.replace(/alization$/, "").replace(/(Pool)(ing)?\dd$/i, "$1").replace(/_?\dd$/, "").replace(/^relu$/, "ReLU").replace(/^gelu$/, "GELU").replace(/^./, (x) => x.toUpperCase());
@@ -467,9 +467,28 @@ export function createWeb({ onFocus, onOpen }) {
         const [x, y, s] = project(c.x[i], c.y[i], c.z[i]), best = i === top; // a maior saída fica em destaque
         ctx.globalAlpha = (c.on?.[i] ? 1 : .35) * (best ? 1 : .72); ctx.fillStyle = LIGHT.ink; ctx.font = `${best ? 700 : 500} ${best ? (kind === "radial" ? 15 : 20) : 13}px ${font}`;
         if (kind === "radial") {
-          if (c.names[i].length > 3) continue;
+          if (c.names[i].length > 3 && c.n > 1) continue;
+          if (c.n === 1) { ctx.textAlign = "center"; ctx.fillText(c.names[i], x, y - c.r * s - 8); continue; }
           const [cx, cy] = project(c.cx, c.cy); ctx.textAlign = "center"; ctx.fillText(c.names[i], mix(x, cx, .42), mix(y, cy, .42) + 5);
+        } else if (c.n === 1) { // saída binária: o nome fica em cima, sem sair da tela
+          ctx.textAlign = "center"; const half = ctx.measureText(c.names[i]).width / 2 + 10;
+          ctx.fillText(c.names[i], Math.min(x, canvas.clientWidth - half), y - c.r * s - 12);
         } else { ctx.textAlign = "left"; ctx.fillText(c.names[i], x + c.r * s + 10, y + (best ? 7 : 4.5)); }
+      }
+    }
+    for (const c of cols) if (c.leads && c.r * view.k > 60 && kind === "space") {
+      c.leads.forEach((name, i) => { // os nomes seguem a borda esquerda da placa
+        const down = ((12 + (i + .5) * ((512 - 24) / c.leads.length)) / 512) * 2 - 1, [x, y, s] = project(c.x[0], c.y[0] + down * c.r, c.z[0] - c.r * .93);
+        ctx.globalAlpha = c.on?.[0] ? 1 : .35; ctx.fillStyle = LIGHT.ink; ctx.textAlign = "left";
+        ctx.font = `600 ${Math.min(13, ((c.r * s * 2) / c.leads.length) * .8)}px ${font}`; ctx.fillText(name, x, y + 4);
+      });
+    }
+    for (const c of cols) if (c.tags && c.r * view.k > 12 && kind !== "radial") {
+      for (let i = 0; i < c.n; i++) {
+        const inside = kind === "space", [x, y, s] = project(c.x[i], c.y[i] - (inside ? c.r * .62 : 0), c.z[i] - (inside ? c.r * .8 : 0));
+        if (!inside && c.per > 1) continue;
+        ctx.globalAlpha = c.on?.[i] ? 1 : .35; ctx.fillStyle = LIGHT.ink; ctx.font = `600 ${inside ? Math.min(15, Math.max(9, c.r * s * .3)) : 12}px ${font}`;
+        ctx.textAlign = inside ? "left" : "right"; ctx.fillText(c.tags[i], inside ? x : x - c.r * s - 8, y + 4);
       }
     }
     ctx.globalAlpha = 1; ctx.shadowBlur = 0;
@@ -588,6 +607,7 @@ export function createWeb({ onFocus, onOpen }) {
     const parts = [`${int(shown)} de ${int(total)} ligações na tela.`];
     parts.push(focus ? "Esc ou clique no fundo para soltar a seleção." : "Aponte para um neurônio para ver as ligações dele. Clique para fixar.");
     if (cols.some((c) => c.images)) parts.push("Em convoluções, cada neurônio é um canal.");
+    if (cols.some((c) => c.wave?.w > WAVE_SHOWN / 2 || c.rows?.w > WAVE_SHOWN)) parts.push("As placas mostram o começo da onda; clique em uma para ver a onda inteira.");
     if (data.links.some((l) => l.kind === "group")) parts.push("Faixa cinza: não há um peso único por par.");
     $("web-note").textContent = parts.join(" ");
   }
@@ -729,13 +749,29 @@ export function createWeb({ onFocus, onOpen }) {
     const parts = [h("div", { className: "panel-head" }, h("h2", { textContent: one ? `${label(c)}, neurônio ${unitName(c, unit)}` : label(c) }),
         h("button", { type: "button", className: "icon", textContent: "×", "aria-label": "Soltar a seleção", onclick: () => setFocus(null) })),
       one ? h("p", { className: "value", textContent: num(value) }) : null,
-      h("p", { className: "muted", textContent: one ? "Valor na primeira amostra." : `${count(c)}. Clique em um neurônio para ver as ligações dele.` }), stepList(c, unit), ...sides,
+      h("p", { className: "muted", textContent: one ? "Valor na primeira amostra." : `${count(c)}. Clique em um neurônio para ver as ligações dele.` }), one && c.wave ? waveView(c, unit) : one && c.leads ? tracing(c) : null, stepList(c, unit), ...sides,
       h("button", { type: "button", className: "wide", textContent: "Ver a camada em detalhe", onclick: () => onOpen(c.id) })];
     // Guarda o foco do teclado, porque os quadros chegam várias vezes por segundo.
     const at = [...box.querySelectorAll("button")].indexOf(document.activeElement), key = [focus.id, unit].join();
     box.replaceChildren(...parts.filter(Boolean));
     if (at >= 0) (box.querySelectorAll("button")[key === panelKey ? at : 0])?.focus();
     panelKey = key;
+  }
+
+  // Todos os eletrodos, com a onda inteira.
+  function tracing(c) {
+    const m = c.rows, W = 260, row = 17, top = Math.max(Math.abs(m.lo), Math.abs(m.hi)) || 1;
+    return h("div", {}, svg("svg", { viewBox: `0 0 ${W} ${row * m.n + 6}`, class: "tracing", role: "img", "aria-label": `Ondas de ${m.n} canais` }, ...c.leads.flatMap((name, k) => {
+      const v = waveValues(m, k), mid = 3 + (k + .5) * row, text = svg("text", { x: 0, y: mid + 3.5 }); text.textContent = name;
+      return [text, svg("path", { d: `M${v.map((a, i) => `${(30 + (i / (v.length - 1)) * (W - 30)).toFixed(1)},${(mid - (a / top) * row).toFixed(1)}`).join("L")}` })];
+    })), h("p", { className: "muted", textContent: `Ondas completas, ${int(m.length)} amostras por canal.` }));
+  }
+  // A onda inteira de um canal.
+  function waveView(c, unit) {
+    const v = waveValues(c.wave, unit), top = Math.max(Math.abs(c.wave.lo), Math.abs(c.wave.hi)) || 1, W = 260, H = 96, y = (a) => H / 2 - (a / top) * (H / 2 - 4);
+    return h("div", {}, svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "curve", role: "img", "aria-label": `Onda de ${int(c.wave.length)} amostras` },
+      svg("line", { class: "base", x1: 0, x2: W, y1: H / 2, y2: H / 2 }), svg("path", { class: "line thin", d: `M${v.map((a, i) => `${((i / (v.length - 1)) * W).toFixed(1)},${y(a).toFixed(1)}`).join("L")}` })),
+      h("p", { className: "muted", textContent: `Onda completa, ${int(c.wave.length)} amostras.` }));
   }
 
   // Ativação, dropout, normalização e pooling: o valor antes e depois de cada etapa.
@@ -863,7 +899,7 @@ export function createWeb({ onFocus, onOpen }) {
     reveal(node) { const id = nodeCol.get(node); if (id) setFocus({ id, unit: null }, true); },
     release() { if (focus) setFocus(null); },
     clear(text) { data = null; graph = ""; message = text; focus = hover = null; renderFocus(); $("web-off").hidden = true; $("web-note").textContent = ""; draw(); },
-    update(d, gid) {
+    update(d, gid, prediction) {
       if (!d) return this.clear("A teia não está disponível para este modelo.");
       data = d;
       const old = byId, labels = d.labels;
@@ -872,6 +908,10 @@ export function createWeb({ onFocus, onOpen }) {
         c.n = c.index ? c.index.length : c.count;
         c.max = c.values?.reduce((a, v) => Math.max(a, Math.abs(v)), 0) || 1;
         if (labels && c.nodes.includes("output") && c.n === labels.length) c.names = labels;
+        if (labels?.length === 2 && c.nodes.includes("output") && c.n === 1 && prediction) c.names = [prediction[0][0]]; // saída binária
+        if (d.inputs && c.type === "Entrada" && c.n === d.inputs.length) c.tags = d.inputs;
+        if (c.rows && d.inputs?.length === c.rows.n) { c.images = tracingImage(c.rows); c.leads = d.inputs; }
+        if (c.wave) c.images = waveImages(c.wave);
         if (c.images) c.pics = Array.from({ length: c.n }, (_, i) => { const k = document.createElement("canvas"); paint(k, c.images, i); return k; });
         const o = old.get(c.id); // a posição só muda quando o grafo muda
         if (o && gid === graph) for (const k of ["x", "y", "z", "r", "cx", "cy", "ring", "wide", "per", "morph", "on", "was", "lift", "card"]) c[k] = o[k];

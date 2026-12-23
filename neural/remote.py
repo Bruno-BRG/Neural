@@ -81,8 +81,8 @@ class Remote:
                 raise  # é um OSError: tenta de novo
             try:
                 text = json.loads(e.read())["error"]
-            except (ValueError, KeyError, TypeError):
-                text = f"resposta {e.code}. Confira o endereço."
+            except (ValueError, KeyError, TypeError):  # um proxy, com o site desligado
+                raise OSError(f"resposta {e.code} sem o site Neural neste endereço") from None
             raise Refused(text) from None
         except ValueError:
             raise Refused("o endereço não é de um site Neural.") from None

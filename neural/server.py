@@ -107,7 +107,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Accel-Buffering", "no")  # um proxy não deve segurar os eventos
+        # Um proxy não deve segurar os eventos: nginx, e a compressão do Traefik (Coolify).
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Content-Encoding", "identity")
         self.end_headers()
         for batch in store.stream(lambda: self.server.stopping or store.closed, extra):
             text = "".join(f"event: {k}\ndata: {v}\n\n" for k, v in batch) or ": ok\n\n"

@@ -193,6 +193,25 @@ def test_lost_connection_is_retried(site, monkeypatch, capsys):
     w.close()
 
 
+def test_only_the_site_can_end_a_run(site, monkeypatch):
+    """Em um redeploy, o proxy responde 404 no lugar do site. O treino deve esperar."""
+    ana = Browser(site.url).sign_up(site.invite)
+    w = connect(site, ana, model_of().eval())
+    w.close()
+
+    def answer(body):
+        def fail(*args, **kw):
+            raise urllib.error.HTTPError(site.url, 404, "", {}, BytesIO(body))
+        return fail
+
+    monkeypatch.setattr(w.server, "_open", answer(b"404 page not found"))
+    with pytest.raises(OSError):
+        w.server._call("/api/push/x", {})
+    monkeypatch.setattr(w.server, "_open", answer(b'{"error": "apagado"}'))
+    with pytest.raises(remote.Refused, match="apagado"):
+        w.server._call("/api/push/x", {})
+
+
 def test_accounts_are_isolated(site):
     ana = Browser(site.url).sign_up(site.invite)
     bia = Browser(site.url).sign_up(site.invite, "bia")

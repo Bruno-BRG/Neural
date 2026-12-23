@@ -199,7 +199,7 @@ class RunStore(Store):
                 size = len(blob) + len(view)
                 self.frames[seq] = (light, None, size)
                 self._frame_seq, self._bytes = seq, self._bytes + size
-                run("INSERT INTO frames VALUES(?,?,?,?)", (self.id, seq, blob, size))
+                run("INSERT OR REPLACE INTO frames VALUES(?,?,?,?)", (self.id, seq, blob, size))
                 if view:
                     run("INSERT OR REPLACE INTO details VALUES(?,?,?,?)",
                         (self.id, seq, "@web", view))

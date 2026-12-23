@@ -4,13 +4,9 @@ import pytest
 import torch
 from torch import nn
 
-from neural.demo import build
-from tests.test_watch import last, start, train_step  # noqa: F401
-
-
-def web_of(w):
-    web = last(w)[1]["@web"]
-    return {c["id"]: c for c in web["columns"]}, {(x["from"], x["to"]): x for x in web["links"]}
+from neural.demo_torch import build
+from tests.helpers import last, start, web_of  # noqa: F401
+from tests.test_watch import train_step
 
 
 def test_every_neuron_and_link_has_the_real_value(start):  # noqa: F811

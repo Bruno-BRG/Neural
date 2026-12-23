@@ -1,10 +1,8 @@
-"""Descobre o grafo real do modelo durante o forward, inclusive operações soltas.
+"""Descobre o grafo real de um modelo PyTorch durante o forward, inclusive operações soltas.
 
 Um TorchFunctionMode vê cada função do PyTorch que o modelo chama. Assim o grafo
 inclui `x + y`, `torch.cat` ou `F.relu`, e funciona com `if` e `for` no forward.
 """
-
-import weakref
 
 import torch
 from torch.overrides import TorchFunctionMode
@@ -34,24 +32,6 @@ def tensors(value):
             yield from tensors(v)
     elif hasattr(value, "to_tuple"):  # saídas do Hugging Face
         yield from tensors(value.to_tuple())
-
-
-class Tags:
-    """Liga cada tensor ao nó que o criou, sem prender o tensor na memória."""
-
-    def __init__(self):
-        self._map = {}
-
-    def set(self, t, node):
-        self._map[id(t)] = (weakref.ref(t), node)
-
-    def get(self, t):
-        entry = self._map.get(id(t))
-        return entry[1] if entry and entry[0]() is t else None
-
-    def sources(self, value):
-        found = (self.get(t) for t in tensors(value))
-        return list(dict.fromkeys(n for n in found if n))
 
 
 class OpMode(TorchFunctionMode):

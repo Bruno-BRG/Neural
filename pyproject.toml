@@ -8,11 +8,13 @@ version = "0.1.0"
 description = "Veja uma rede neural por dentro, em tempo real, no treino e na inferência."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["torch>=2.1", "numpy"]
+dependencies = ["numpy"]
 
 [project.optional-dependencies]
+torch = ["torch>=2.1"]
+tensorflow = ["tensorflow>=2.16"]
 digits = ["scikit-learn"]
-dev = ["pytest", "scikit-learn"]
+dev = ["pytest", "scikit-learn", "torch>=2.1", "tensorflow>=2.16"]
 
 [tool.setuptools]
 packages = ["neural"]

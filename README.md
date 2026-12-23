@@ -1,24 +1,25 @@
 # Neural
 
-Veja uma rede neural PyTorch por dentro, em tempo real, no treino e na inferência.
+Veja uma rede neural PyTorch ou TensorFlow/Keras por dentro, em tempo real, no treino e na inferência.
 
 ![Treino](docs/treino.png)
 
 ## Teste rápido
 
 ```bash
-pip install -e .
+pip install -e ".[torch]"         # ou ".[tensorflow]"
 python -m neural.demo --model resnet
+python -m neural.demo --framework keras --model resnet
 ```
 
 O navegador abre em `http://127.0.0.1:8765`. O programa baixa o MNIST (11 MB) na primeira vez.
-Sem internet, use `pip install -e ".[digits]"` e a opção `--data digits`.
+Sem internet, use `pip install -e ".[torch,digits]"` e a opção `--data digits`.
 
 Modelos da demonstração: `cnn`, `mlp`, `resnet`, `transformer` e `lstm`.
 
 ## Uso no seu código
 
-### Treino
+### Treino em PyTorch
 
 ```python
 import neural
@@ -34,6 +35,29 @@ with w:
 w.wait()                      # mantém a interface aberta depois do treino
 ```
 
+### Treino em Keras
+
+```python
+w = neural.watch(model, labels=["gato", "cachorro"])
+with w:
+    model.fit(x, y, validation_data=(xt, yt))   # loss e métricas aparecem sem `w.log`
+w.wait()
+```
+
+`evaluate` e `predict` também aparecem. Para um treino próprio com `GradientTape`:
+
+```python
+w = neural.watch(model, optimizer)
+
+@w.function                   # no lugar de @tf.function
+def train_step(x, y):
+    ...
+```
+
+O `model.fit` compila cada passo, e um passo compilado não mostra o que ocorre dentro dele. Por
+isso, a ferramenta executa os passos capturados em modo eager. Os outros passos continuam
+compilados.
+
 ### Inferência
 
 ```python
@@ -43,17 +67,19 @@ with torch.no_grad():
 w.wait()
 ```
 
+Em Keras, use `neural.watch(model)` e chame `model(x)` ou `model.predict(x)`.
+
 ### Área de teste
 
 ```python
 w.playground(
-    image_shape=(1, 28, 28),  # permite desenhar a entrada; pixels de 0 a 1
+    image_shape=(1, 28, 28),  # permite desenhar a entrada; em Keras, (28, 28, 1)
     preprocess=normalize,     # aplicada ao desenho antes do modelo
-    samples=test_dataset,     # permite testar amostras: (tensor, classe)
+    samples=test_dataset,     # permite testar amostras: (entrada, classe)
 )
 ```
 
-Você pode testar o modelo durante o treino. O teste ocorre entre dois passos, em modo `eval` e
+Você pode testar o modelo durante o treino. O teste ocorre entre dois passos, em modo de inferência e
 sem gradiente. Ele não altera o treino.
 
 ## O que a interface mostra
@@ -75,13 +101,15 @@ Clique em um neurônio para ver de onde ele recebe e para onde ele envia.
 
 | Tipo de camada | O que é um neurônio | O que a ligação mostra |
 |---|---|---|
-| Linear, `F.linear`, `x @ W` | cada valor | o peso exato |
-| Convolução, também em grupos e transposta | cada canal | a soma do filtro |
+| Linear, Dense, `x @ W` | cada valor | o peso exato |
+| Convolução, também em grupos, separável e transposta | cada canal | a soma do filtro |
 | RNN, LSTM, GRU de uma camada | cada valor do estado | o peso da entrada; em LSTM e GRU, no estado candidato |
-| `nn.MultiheadAttention` | cada valor do vetor | o caminho de valor, sem os pesos de atenção |
+| MultiheadAttention | cada valor do vetor | o caminho de valor, sem os pesos de atenção |
 | Embedding | cada item e cada valor | o valor da tabela |
 | Soma e concatenação | cada valor ou canal | passagem direta |
 | Outras operações | cada valor ou canal | uma faixa entre os grupos, sem peso por par |
+
+![Transformer em Keras](docs/keras.png)
 
 Os testes automáticos cobrem MLP, CNN, ResNet, U-Net, autoencoder, LSTM, GRU, Transformer e redes de
 grafos. Em um modelo com várias redes, como uma GAN, use um `neural.watch` para cada rede.
@@ -91,8 +119,12 @@ guarda as ligações mais fortes de cada neurônio.
 
 ## Limites
 
-- A versão atual aceita só PyTorch. O servidor e a interface não dependem do framework, então o
-  TensorFlow precisa só de um novo módulo de captura.
+- TensorFlow: a ferramenta precisa do Keras 3 (TensorFlow 2.16 ou mais novo). Ela não aceita Keras
+  com JAX, `tf_keras` ou `tf.Module`.
+- Keras: um passo dentro de um `@tf.function` seu não aparece. Use `w.function`.
+- Keras: os quadros capturados rodam em modo eager. Os tempos deles são maiores, e os últimos
+  dígitos dos resultados podem ser diferentes dos do passo compilado.
+- Keras: operações soltas não mostram o gradiente da saída. As camadas mostram.
 - Para limitar o custo, a ferramenta captura no máximo 8 quadros por segundo (`max_fps`). As
   métricas de `w.log` são enviadas em todos os passos.
 - Um quadro capturado é mais lento que um passo normal. Para medir a velocidade máxima do treino,
@@ -100,8 +132,10 @@ guarda as ligações mais fortes de cada neurônio.
 - As imagens mostram a primeira amostra do lote, com até 16 canais e 64×64 posições. As
   estatísticas usam o tensor inteiro.
 - Em cada quadro de treino capturado, a memória recebe uma cópia temporária dos pesos.
-- `nn.MultiheadAttention` só entrega os pesos de atenção com `need_weights=True`.
-- `torch.compile` e treino distribuído não foram testados.
+- A atenção só aparece se o modelo pedir os pesos: `need_weights=True` em PyTorch e
+  `return_attention_scores=True` em Keras.
+- GPU, `torch.compile` e treino distribuído não foram testados. Com `tf.distribute` em vários
+  dispositivos, não há captura.
 - Se o treino estiver em pausa e você fechar o navegador, ele continua em pausa. Abra o endereço
   de novo para continuar.
 - O servidor aceita só conexões do seu computador. Ele não tem senha: não use `host="0.0.0.0"` em

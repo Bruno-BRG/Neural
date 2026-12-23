@@ -115,6 +115,7 @@ function renderStatus() {
   if (opt) $("speed").value = opt.value;
   banner(st.disconnected ? "O programa Python parou ou a conexão caiu. Os dados na tela são os últimos recebidos." : v.error);
   $("playground").hidden = st.mode !== "infer" || !v.playground;
+  $("note").textContent = v.note ?? ""; $("note").hidden = !v.note;
   if (v.playground) setupPlayground(v.playground);
   renderFacts();
 }
@@ -294,7 +295,7 @@ function buildDetail(n, data) {
   if (data.attention) { p.att = mapsView(); els.push(section("Pesos de atenção (primeira amostra)", p.att.el)); }
   els.push(p.grad.el);
   for (const [name, d] of Object.entries(data.params ?? {})) {
-    const short = name.split(".").at(-1), w = valueSection(`${short}, ${shapeText(d.shape)}`), g = valueSection(`Gradiente de ${short}`);
+    const short = name.includes("/") ? name.split("/").slice(-2).join("/") : name.split(".").at(-1), w = valueSection(`${short}, ${shapeText(d.shape)}`), g = valueSection(`Gradiente de ${short}`);
     p.params.push([name, w, g]); els.push(w.el, g.el);
   }
   if (st.mode === "train" && n.trainable) {

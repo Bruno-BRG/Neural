@@ -18,6 +18,7 @@ class Store:
         self._frame_seq = 0
         self._metric_seq = 0
         self.playground = None
+        self.note = None
         # Controles, alterados pela interface.
         self.paused = False
         self.delay = 0.0
@@ -69,7 +70,7 @@ class Store:
     def status(self):
         return {"title": self.title, "state": self.state, "error": self.error,
                 "paused": self.paused, "delay": self.delay, "step": self.step,
-                "rate": self.rate, "playground": self.playground,
+                "rate": self.rate, "playground": self.playground, "note": self.note,
                 "oldest": next(iter(self.frames), 0)}
 
     def stream(self, stopped):

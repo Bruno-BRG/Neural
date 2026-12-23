@@ -11,22 +11,9 @@ from torch import nn
 
 import neural
 from neural import summary
-from neural.demo import build, center
-
-
-@pytest.fixture
-def start():
-    opened = []
-
-    def _start(model, opt=None, **kw):
-        kw = {"open_browser": False, "port": 0, "max_fps": 1e9, **kw}
-        w = neural.watch(model, opt, **kw)
-        opened.append(w)
-        return w
-
-    yield _start
-    for w in opened:
-        w.close()
+from neural.demo_torch import build, center
+from neural.torch_watcher import TorchArray
+from tests.helpers import last, start  # noqa: F401
 
 
 def train_step(model, opt, x, y):
@@ -35,13 +22,6 @@ def train_step(model, opt, x, y):
     loss.backward()
     opt.step()
     return loss
-
-
-def last(w):
-    light, details, _ = next(reversed(w.store.frames.values()))
-    frame = json.loads(light)
-    return frame, {k: json.loads(v) for k, v in details.items()}, json.loads(
-        w.store.graphs[frame["graph"]])
 
 
 def post(w, path, body, **headers):
@@ -252,8 +232,9 @@ def test_summaries_handle_unusual_tensors():
     for t in (torch.zeros(0, 3), torch.tensor(3), torch.full((2, 3), float("nan")),
               torch.ones(2, 3, dtype=torch.bool), torch.randn(2, 3, 4, 5, 6),
               torch.randn(2, 3, dtype=torch.complex64), torch.randn(2, 5000)):
-        json.dumps([summary.stats(t), summary.histogram(t), summary.output_maps(t),
-                    summary.thumbnail(t)], allow_nan=False)
+        for a in (TorchArray(t), summary.Array(t.numpy())):
+            json.dumps([a.stats(), summary.histogram(a.flat()), summary.output_maps(a.first()),
+                        summary.thumbnail(a.first())], allow_nan=False)
 
 
 def test_close_removes_hooks(start):

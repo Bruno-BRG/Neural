@@ -115,7 +115,12 @@ Ativação, dropout, normalização e pooling não criam neurônios. Eles aparec
   a curva com os valores reais e o valor do neurônio antes e depois.
 - **Dropout**: um × marca cada neurônio desligado neste passo de treino. Na inferência, o dropout não
   desliga nada. Um neurônio que já estava em zero não recebe o ×.
-- **Normalização e pooling**: o painel mostra o valor antes e depois. No pooling, só o valor depois.
+- **Normalização e pooling**: o painel mostra o valor do neurônio. Para a camada, ele mostra o desvio
+  padrão antes e depois da normalização e o tamanho antes e depois do pooling.
+
+Na **Teia**, cada camada tem um cartão com essas etapas, ligado ao anel dela. Os pontos na curva são os
+neurônios da camada; σ é o desvio padrão. Clique em um cartão para escolher a camada. Em redes fundas, os cartões mostram
+menos detalhe para caber na tela.
 
 | Tipo de camada | O que é um neurônio | O que a ligação mostra |
 |---|---|---|

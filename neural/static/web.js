@@ -48,7 +48,7 @@ export function createWeb({ onFocus, onOpen }) {
   const unitName = (c, i) => int(c.index ? c.index[i] : i);
   const label = (c) => (c.type === "Entrada" || c.id === c.type ? c.type : c.id.startsWith(`${c.type}#`) ? c.id : `${c.type} ${c.id}`);
   const isOff = (c, i) => c.steps.some((t) => t.off?.[i] > .999); // o dropout zerou o neurônio inteiro
-  const plainName = (t) => t.replace(/alization$/, "").replace(/(Pool)(ing)?\dd$/i, "$1").replace(/_?\d?d$/, "").replace(/^relu$/, "ReLU").replace(/^gelu$/, "GELU").replace(/^./, (x) => x.toUpperCase());
+  const plainName = (t) => t.replace(/alization$/, "").replace(/(Pool)(ing)?\dd$/i, "$1").replace(/_?\dd$/, "").replace(/^relu$/, "ReLU").replace(/^gelu$/, "GELU").replace(/^./, (x) => x.toUpperCase());
 
   // ---------- câmera ----------
   const dist = () => Math.max(1300, (floor?.span ?? 0) * 1.5);
@@ -84,15 +84,104 @@ export function createWeb({ onFocus, onOpen }) {
     placeAll(W, H);
     for (const c of cols) if (layout() !== "space") c.z = new Array(c.n).fill(0);
   }
+  // ---------- cartões da Teia: um por camada, com as etapas dela ----------
+  const NARROW = 700, CARD = 176; // largura da tela que muda o arranjo; largura de um cartão
+  const visibleSteps = (c) => c.steps.filter((t) => t.kind !== "shape" && t.id !== "output");
+  // level 3: curva da ativação. 2: etapas e intervalo de valores. 1: etapas. 0: nome.
+  const cardHeight = (c, level) => 44 + (level > 1 && c.values ? 16 : 0) + (level ? visibleSteps(c).reduce((a, t) => a + 18 + (level > 2 && t.curve ? 46 : 0), 0) : 0);
+  const byDepth = () => [...cols].sort((a, b) => a.depth - b.depth);
+  const pairs = (list) => list.reduce((rows, c, i) => { if (i % 2) rows.at(-1).push(c); else rows.push([c]); return rows; }, []);
+  const rowHeight = (row) => Math.max(...row.map((c) => cardHeight(c, 3))) + 8;
+  function placeCards(W, H) {
+    const list = byDepth();
+    if (W < NARROW) { // celular: duas colunas de cartões, acima e abaixo do desenho
+      const rows = pairs(list), half = Math.ceil(rows.length / 2), w = (W - 24) / 2, R = W / 2 - 16;
+      let y = 8, cy = 0;
+      rows.forEach((row, i) => {
+        if (i === half) { cy = y + R + 14; y += 2 * R + 28; }
+        row.forEach((c, j) => { c.card = { x: 8 + j * (w + 8), y, w, h: rowHeight(row) - 8, level: 3 }; });
+        y += rowHeight(row);
+      });
+      return { cx: W / 2, cy: cy || y + R + 14, R };
+    }
+    const half = Math.ceil(list.length / 2);
+    [list.slice(0, half), list.slice(half)].forEach((side, right) => {
+      const room = H - (right ? 66 : 12) - 12, sum = (l) => side.reduce((a, c) => a + cardHeight(c, l) + 8, -8);
+      const level = [3, 2, 1, 0].find((l) => sum(l) <= room) ?? 0, free = Math.max(0, room - sum(level)) / Math.max(1, side.length);
+      let y = 12 + free / 2;
+      for (const c of side) {
+        const h = cardHeight(c, level);
+        c.card = y + h <= H - 4 ? { x: right ? W - CARD - 10 : 10, y, w: CARD, h, level } : null; // rede funda demais: sem lugar para este cartão
+        y += h + 8 + free;
+      }
+    });
+    return { cx: W / 2, cy: H / 2, R: Math.min(W / 2 - CARD - 26, H / 2 - 16) };
+  }
+  // No celular, a Teia fica mais alta para caber todos os cartões.
+  function fitStage() {
+    const el = canvas.parentElement, W = canvas.clientWidth, tall = data && layout() === "radial" && W < NARROW && document.fullscreenElement !== el;
+    const height = tall ? `${Math.ceil(pairs(byDepth()).reduce((a, row) => a + rowHeight(row), 0) + W + 10)}px` : "";
+    if (el.style.height !== height) el.style.height = height;
+  }
+  function drawCards(ctx, color) {
+    const font = "'Hanken Grotesk', sans-serif", pick = lit();
+    const fit = (text, room) => { if (ctx.measureText(text).width <= room) return text; while (text.length > 2 && ctx.measureText(`${text}…`).width > room) text = text.slice(0, -1); return `${text}…`; };
+    ctx.save(); ctx.shadowBlur = 0; ctx.lineJoin = "round";
+    const list = cols.filter((c) => c.card), tone = (c) => (!pick || pick.id === c.id || c.on?.some(Boolean) ? 1 : .4);
+    for (const c of list) { // linha do cartão até o anel da camada
+      const { x, y, w, h } = c.card, [cx, cy] = project(c.cx, c.cy), side = canvas.clientWidth >= NARROW;
+      const ax = side ? (x < cx ? x + w : x) : x + w / 2, ay = side ? y + h / 2 : y < cy ? y + h : y;
+      const shared = cols.filter((o) => o.depth === c.depth).length > 1, mid = Math.floor(c.n / 2), d = Math.hypot(ax - cx, ay - cy) || 1, ring = c.ring * view.k;
+      const [tx, ty] = shared ? project(c.x[mid], c.y[mid]) : [cx + ((ax - cx) / d) * ring, cy + ((ay - cy) / d) * ring];
+      ctx.globalAlpha = tone(c) * (pick?.id === c.id ? 1 : .75); ctx.strokeStyle = ctx.fillStyle = pick?.id === c.id ? color.ink : color.line; ctx.lineWidth = pick?.id === c.id ? 1.8 : 1.2;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(tx, ty); ctx.stroke(); ctx.beginPath(); ctx.arc(tx, ty, 3.2, 0, 7); ctx.fill();
+    }
+    for (const c of list) {
+      const { x, y, w, h, level } = c.card, L = x + 11, R = x + w - 11, chosen = pick?.id === c.id, unit = chosen ? pick.unit : null;
+      ctx.globalAlpha = 1; ctx.fillStyle = color.card; ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.fill();
+      ctx.globalAlpha = tone(c); ctx.strokeStyle = chosen ? color.ink : color.edge; ctx.lineWidth = chosen ? 1.8 : 1; ctx.stroke();
+      const text = (t, at, f, fill, align = "left") => { ctx.font = `${f} ${font}`; ctx.fillStyle = fill; ctx.textAlign = align; ctx.fillText(t, align === "left" ? L : R, at); };
+      ctx.font = `600 13.5px ${font}`;
+      text(fit(ctx.measureText(label(c)).width > R - L && c.type !== "Entrada" ? c.id : label(c), R - L), y + 19, "600 13.5px", color.ink);
+      text(unit == null ? count(c) : `neurônio ${unitName(c, unit)}`, y + 35, "12px", color.soft);
+      if (unit != null) text(num(c.values?.[unit]), y + 35, "600 12px", color.ink, "right");
+      let at = y + 35;
+      if (level > 1 && c.values) { at += 16; text(c.n === 1 ? `média ${num(c.values[0])}` : `de ${num(Math.min(...c.values))} a ${num(Math.max(...c.values))}`, at, "12px", color.soft); }
+      if (level) for (const t of visibleSteps(c)) {
+        at += 18;
+        text(plainName(t.type), at, "600 12px", color.accent);
+        const room = R - L - ctx.measureText(plainName(t.type)).width - 7, info = stepText(c, t, unit, true);
+        ctx.font = `12px ${font}`;
+        if (info) { ctx.fillStyle = color.soft; ctx.textAlign = "right"; ctx.fillText(fit(info, room * 1.2), R, at, room); } // até 20% mais estreito antes de cortar
+        if (level > 2 && t.curve) { miniCurve(ctx, c, t, unit, L, at + 6, R - L, 36, color); at += 46; }
+      }
+    }
+    ctx.restore();
+  }
+  // A curva real da ativação, com um ponto para cada neurônio da camada.
+  function miniCurve(ctx, c, t, unit, x, y, w, h, color) {
+    const { x: xs, y: ys } = t.curve, x0 = Math.min(0, xs[0]), x1 = Math.max(0, xs.at(-1)), y0 = Math.min(0, ...ys), y1 = Math.max(0, ...ys);
+    const X = (v) => x + 3 + ((v - x0) / (x1 - x0 || 1)) * (w - 6), Y = (v) => y + h - 3 - ((v - y0) / (y1 - y0 || 1)) * (h - 6);
+    ctx.strokeStyle = color.edge; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, Y(0)); ctx.lineTo(x + w, Y(0)); ctx.moveTo(X(0), y); ctx.lineTo(X(0), y + h); ctx.stroke();
+    ctx.strokeStyle = color.accent; ctx.lineWidth = 1.8; ctx.beginPath(); xs.forEach((v, i) => ctx.lineTo(X(v), Y(ys[i]))); ctx.stroke();
+    if (!t.exact || !t.before) return; // em convoluções e sequências, o valor mostrado é uma média e não fica na curva
+    ctx.fillStyle = color.ink;
+    const tone = ctx.globalAlpha, dot = (i, r) => { ctx.beginPath(); ctx.arc(X(t.before[i]), Y(t.after[i]), r, 0, 7); ctx.fill(); };
+    ctx.globalAlpha = tone * (unit == null ? .6 : .25);
+    for (let i = 0; i < c.n; i++) dot(i, 1.5);
+    ctx.globalAlpha = tone;
+    if (unit != null) dot(unit, 4);
+  }
+
   function placeAll(W, H) {
     const depth = Math.max(...cols.map((c) => c.depth)) + 1, rows = Array.from({ length: depth }, () => []);
     cols.forEach((c) => rows[c.depth].push(c));
     if (layout() === "space") return placeSpace(W, H, rows);
     if (layout() === "radial") {
-      const cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - 24;
+      const { cx, cy, R } = placeCards(W, H);
       rows.forEach((group, d) => {
         // A entrada fica no anel externo; a saída fica no centro.
-        const r = R * (1 - (d / Math.max(1, depth - 1)) * .84), total = group.reduce((a, c) => a + c.n + 1, 0);
+        const r = R * (1 - (d / Math.max(1, depth - 1)) * .8), total = group.reduce((a, c) => a + c.n + 1, 0);
         let at = 0;
         for (const c of group) {
           const gap = (2 * Math.PI * r) / total;
@@ -170,6 +259,7 @@ export function createWeb({ onFocus, onOpen }) {
   }
 
   function render(level) {
+    fitStage();
     const W = canvas.clientWidth, H = canvas.clientHeight, now = performance.now();
     if (!W || !H) return;
     readTokens();
@@ -301,16 +391,8 @@ export function createWeb({ onFocus, onOpen }) {
     if (moving) return;
     ctx.shadowColor = "#03050c"; ctx.shadowBlur = 6; ctx.textAlign = "center"; ctx.fillStyle = LIGHT.ink;
     const alpha = (c) => (!pick || pick.id === c.id || c.on?.some(Boolean) ? 1 : .35);
-    if (kind === "radial") {
-      const seen = new Map();
-      for (const c of cols) seen.set(c.depth, [...(seen.get(c.depth) ?? []), c]);
-      ctx.font = `600 13px ${font}`;
-      for (const list of seen.values()) {
-        const [x, y] = project(list[0].cx, list[0].cy - list[0].ring), text = list.map((c) => short(label(c))).join(" · "), w = ctx.measureText(text).width;
-        ctx.globalAlpha = .82; ctx.fillStyle = "#0a0f1e"; ctx.beginPath(); ctx.roundRect(x - w / 2 - 9, y - 11, w + 18, 22, 11); ctx.fill();
-        ctx.globalAlpha = 1; ctx.fillStyle = LIGHT.ink; ctx.fillText(text, x, y + 4.5);
-      }
-    } else names(ctx, cols.map((c) => {
+    if (kind === "radial") drawCards(ctx, { ink: LIGHT.ink, soft: LIGHT.soft, line: "#8296b8", accent: "#7db4ff", edge: "#2b3854", card: "#0b1120" });
+    else names(ctx, cols.map((c) => {
       const [x, base] = project(c.cx, c.cy);
       const y = kind === "space" ? Math.min(...[0, Math.min(c.per, c.n) - 1].map((i) => { const flat = c.pics ? c.r : 0, [, py, s] = project(c.x[i], c.y[i] - flat, c.z[i] - flat); return py - (flat ? 0 : c.r * s) - 12; })) : base; // acima do canto mais alto da placa
       return { c, x, y, alpha: alpha(c) };
@@ -480,16 +562,7 @@ export function createWeb({ onFocus, onOpen }) {
       const [x, y] = project(c.cx, c.cy);
       return { c, x, y, alpha: 1 };
     }), { ink, soft: tokens["ink-2"], line: axis, accent: tokens.blue }));
-    else { // nomes por cima, com fundo, no topo de cada anel
-      ctx.font = `600 12px ${font}`;
-      const seen = new Map();
-      for (const c of cols) seen.set(c.depth, [...(seen.get(c.depth) ?? []), c]);
-      for (const list of seen.values()) {
-        const text = list.map((c) => short(label(c))).join(" · "), w = ctx.measureText(text).width, y = list[0].cy - list[0].ring;
-        ctx.globalAlpha = .9; ctx.fillStyle = surface; ctx.beginPath(); ctx.roundRect(list[0].cx - w / 2 - 6, y - 9, w + 12, 18, 9); ctx.fill();
-        ctx.globalAlpha = 1; ctx.fillStyle = ink; ctx.fillText(text, list[0].cx, y + 4);
-      }
-    }
+    else onScreen(() => drawCards(ctx, { ink, soft: tokens["ink-2"], line: axis, accent: tokens.blue, edge: tokens.grid, card: surface }));
   }
 
   // ---------- fluxo animado ----------
@@ -543,7 +616,6 @@ export function createWeb({ onFocus, onOpen }) {
     const here = Math[back ? "ceil" : "floor"](pos + (back ? -1e-6 : 1e-6)), group = ids.filter((id) => byId.get(nodeCol.get(id))?.depth === here);
     return group[Math.min(group.length - 1, Math.floor(Math.abs(pos - here) * group.length))] ?? null;
   }
-  const short = (t) => (t.length > 20 ? `${t.slice(0, 19)}…` : t);
   const count = (c) => (c.index ? `${int(c.n)} de ${int(c.count)}` : `${int(c.count)} ${c.count === 1 ? "neurônio" : "neurônios"}`);
   function focusSet(c) {
     const pick = lit(), out = new Set(), any = pick.unit == null;
@@ -603,22 +675,25 @@ export function createWeb({ onFocus, onOpen }) {
   }
 
   // Ativação, dropout, normalização e pooling: o valor antes e depois de cada etapa.
+  function stepText(c, t, unit, brief = false) {
+    const one = unit != null, zero = t.after?.filter((v) => v === 0).length;
+    if (t.kind === "dropout") {
+      if (!t.off) return t.before ? (brief ? "sem efeito" : "sem efeito na inferência") : "";
+      if (one) return t.off[unit] > .999 ? (brief ? "desligado" : "desligado neste passo") : t.off[unit] > 0 ? `${Math.round(t.off[unit] * 100)}% ${brief ? "desligado" : "dos valores desligados"}` : t.before[unit] === 0 ? (brief ? "já em zero" : "já estava em zero") : `${num(t.before[unit])} → ${num(t.after[unit])}`;
+      const off = t.off.filter((v) => v > .999).length, share = t.off.reduce((a, v) => a + v, 0) / t.off.length;
+      return t.exact ? `desligou ${int(off)}${brief ? "/" : " de "}${int(c.n)}` : `desligou ${Math.round(share * 100)}%${brief ? "" : " dos valores"}`;
+    }
+    if (one && t.after) return t.before ? `${num(t.before[unit])} → ${num(t.after[unit])}` : num(t.after[unit]);
+    if (t.std) return brief ? `σ ${t.std.map((v) => num(Number(v.toPrecision(2)))).join("→")}` : `desvio padrão ${num(t.std[0])} → ${num(t.std[1])}`;
+    if (t.sizes) return t.sizes.map((d) => d.join("×")).join(brief ? "→" : " → ");
+    if (t.kind !== "activation" || !t.zeros) return "";
+    return t.exact && zero && !(brief && c.n > 999) ? `${int(zero)}${brief ? "/" : " de "}${int(c.n)} em zero` : `${num(Math.round(t.zeros * 1000) / 10)}% ${brief ? "em zero" : "dos valores em zero"}`;
+  }
   function stepList(c, unit) {
-    const list = c.steps.filter((t) => t.kind !== "shape"), one = unit != null;
+    const list = visibleSteps(c), one = unit != null;
     if (!list.length) return null;
-    const text = (t) => {
-      const zero = t.after?.filter((v) => v === 0).length;
-      if (t.kind === "dropout") {
-        if (!t.off) return t.before ? "sem efeito na inferência" : "";
-        if (one) return t.off[unit] > .999 ? "desligado neste passo" : t.off[unit] > 0 ? `${Math.round(t.off[unit] * 100)}% dos valores desligados` : t.before[unit] === 0 ? "já estava em zero" : `${num(t.before[unit])} → ${num(t.after[unit])}`;
-        const off = t.off.filter((v) => v > .999).length, share = t.off.reduce((a, v) => a + v, 0) / t.off.length;
-        return t.exact ? `desligou ${int(off)} de ${int(c.n)}` : `desligou ${Math.round(share * 100)}% dos valores`;
-      }
-      if (one && t.after) return t.before ? `${num(t.before[unit])} → ${num(t.after[unit])}` : num(t.after[unit]);
-      return t.kind === "activation" && zero ? `${int(zero)} de ${int(c.n)} em zero` : "";
-    };
     return h("div", { className: "steps" }, h("h3", { textContent: "Etapas da camada" }), ...list.flatMap((t) => [
-      h("div", { className: "step" }, h("span", { textContent: plainName(t.type) }), h("span", { textContent: text(t) })),
+      h("div", { className: "step" }, h("span", { textContent: plainName(t.type) }), h("span", { textContent: stepText(c, t, unit) })),
       t.curve ? curve(t, one && t.exact && t.before ? unit : null) : null]).filter(Boolean));
   }
   function curve(t, unit) { // valores reais: antes no eixo x, depois no eixo y
@@ -634,6 +709,11 @@ export function createWeb({ onFocus, onOpen }) {
   const local = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left - view.x) / view.k, (e.clientY - r.top - view.y) / view.k]; };
   function hit(e) {
     if (!data || !cols[0]?.x) return null;
+    if (layout() === "radial") {
+      const box = canvas.getBoundingClientRect(), mx = e.clientX - box.left, my = e.clientY - box.top;
+      const c = cols.find(({ card: k }) => k && mx > k.x && mx < k.x + k.w && my > k.y && my < k.y + k.h);
+      if (c) return { id: c.id, unit: null };
+    }
     if (scene) {
       const box = canvas.getBoundingClientRect(), mx = e.clientX - box.left, my = e.clientY - box.top;
       let best = null, d = 8, near = 0;
@@ -663,7 +743,7 @@ export function createWeb({ onFocus, onOpen }) {
     const n = hit(e);
     canvas.style.cursor = n ? "pointer" : "";
     if (e.pointerType === "mouse") aim(n);
-    if (!n) return hideTip();
+    if (!n || n.unit == null) return hideTip();
     const c = byId.get(n.id);
     showTip(e, num(c.values?.[n.unit]), `${label(c)}, neurônio ${unitName(c, n.unit)}${isOff(c, n.unit) ? ", desligado pelo dropout" : ""}`);
   });
@@ -735,7 +815,7 @@ export function createWeb({ onFocus, onOpen }) {
         if (labels && c.nodes.includes("output") && c.n === labels.length) c.names = labels;
         if (c.images) c.pics = Array.from({ length: c.n }, (_, i) => { const k = document.createElement("canvas"); paint(k, c.images, i); return k; });
         const o = old.get(c.id); // a posição só muda quando o grafo muda
-        if (o && gid === graph) for (const k of ["x", "y", "z", "r", "cx", "cy", "ring", "wide", "per", "morph", "on", "was", "lift"]) c[k] = o[k];
+        if (o && gid === graph) for (const k of ["x", "y", "z", "r", "cx", "cy", "ring", "wide", "per", "morph", "on", "was", "lift", "card"]) c[k] = o[k];
         c.level = c.values?.map((v) => (v ?? 0) / c.max);
         c.before = o?.level?.length === c.n ? o.level : null;
       }

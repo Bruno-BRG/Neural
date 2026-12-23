@@ -125,6 +125,12 @@ class Column:
                 if kind == "dropout" and not np.array_equal(before, sample):
                     # Parte dos valores de cada neurônio que o dropout trocou por zero.
                     step["off"] = _unit_values((sample == 0) & (before != 0), axis)
+        if kind == "activation":
+            step["zeros"] = _round(np.mean(sample == 0, keepdims=True).ravel())[0]
+        if same and kind == "norm":
+            step["std"] = _round(np.array([before.std(), sample.std()]))
+        if kind == "pool" and before is not None and before.ndim == sample.ndim > 1:
+            step["sizes"] = [list(before.shape[1:]), list(sample.shape[1:])]
         if same and kind == "activation" and (sample.ndim == 1 or "softm" not in name.lower()):
             step["curve"] = _curve(before, sample)
         self.steps.append({**step, "kind": kind, "exact": sample.ndim == 1})

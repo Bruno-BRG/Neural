@@ -99,6 +99,8 @@ def test_training_frame_has_web(start):  # noqa: F811
     train_step(model, opt, torch.randn(8, 1, 28, 28), torch.arange(8))
     cols, _ = web_of(w)
     assert cols["0"]["images"]["n"] == 8 and [s["type"] for s in cols["0"]["steps"]] == ["ReLU", "MaxPool2d"]
+    relu, pool = cols["0"]["steps"]
+    assert 0 < relu["zeros"] < 1 and pool["sizes"] == [[28, 28], [14, 14]]
     assert len(json.dumps(last(w)[1]["@web"])) < 1_000_000
 
 
@@ -254,3 +256,10 @@ def test_steps_in_parallel_branches(start):  # noqa: F811
     w.model(torch.randn(2, 3))
     steps = steps_of(web_of(w)[0]["a"])
     assert steps["tanh"]["before"] == steps["relu"]["before"]
+
+
+def test_normalization_step_shows_the_spread(start):  # noqa: F811
+    w = start(nn.Sequential(nn.Linear(4, 32), nn.LayerNorm(32)).eval())
+    w.model(torch.randn(2, 4) * 9)
+    before, after = web_of(w)[0]["0"]["steps"][0]["std"]
+    assert after == pytest.approx(1, abs=0.02) and before != pytest.approx(1, abs=0.02)

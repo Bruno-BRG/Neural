@@ -98,7 +98,7 @@ def test_training_frame_has_web(start):  # noqa: F811
     w = start(model, opt)
     train_step(model, opt, torch.randn(8, 1, 28, 28), torch.arange(8))
     cols, _ = web_of(w)
-    assert cols["0"]["images"]["n"] == 8 and cols["0"]["via"] == ["ReLU", "MaxPool2d", "Flatten"][:2]
+    assert cols["0"]["images"]["n"] == 8 and [s["type"] for s in cols["0"]["steps"]] == ["ReLU", "MaxPool2d"]
     assert len(json.dumps(last(w)[1]["@web"])) < 1_000_000
 
 
@@ -212,3 +212,45 @@ def test_signals_explain_the_output(start):  # noqa: F811
     link = web_of(w)[1]["attention", "o"]
     total = sum(s for s, b in zip(link["s"], link["b"]) if b == 0)
     assert total + split.o.bias[0].item() == pytest.approx(out[0, :, 0].mean().item(), abs=2e-3)
+
+
+def steps_of(col):
+    return {s["type"]: s for s in col["steps"]}
+
+
+def test_steps_show_values_before_and_after(start):  # noqa: F811
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(4, 200), nn.ReLU(inplace=True), nn.Dropout(0.5),
+                          nn.Linear(200, 2))
+    x = torch.randn(3, 4)
+    w = start(model)
+    model(x)
+    model(x)  # sem otimizador, o próximo forward fecha o quadro
+    col = web_of(w)[0]["0"]
+    relu, drop = steps_of(col)["ReLU"], steps_of(col)["Dropout"]
+    raw = (x @ model[0].weight.T + model[0].bias)[0].tolist()
+    assert relu["kind"] == "activation" and relu["before"] == pytest.approx(raw, rel=1e-3, abs=1e-6)
+    assert relu["after"] == drop["before"] == pytest.approx([max(v, 0) for v in raw], rel=1e-3)
+    curve = relu["curve"]
+    assert curve["y"] == pytest.approx([max(v, 0) for v in curve["x"]])
+    off = [i for i, v in enumerate(drop["off"]) if v == 1]
+    assert 25 < len(off) < 75  # metade dos neurônios que não estavam em zero
+    assert all(drop["after"][i] == 0 and drop["before"][i] > 0 for i in off)
+    model.eval()(x)
+    assert steps_of(web_of(w)[0]["0"])["Dropout"]["off"] is None
+
+
+def test_steps_in_parallel_branches(start):  # noqa: F811
+    class Two(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a, self.b = nn.Linear(3, 5), nn.Linear(5, 5)
+
+        def forward(self, x):
+            y = self.a(x)
+            return self.b(torch.relu(y)) + torch.tanh(y)
+
+    w = start(Two().eval())
+    w.model(torch.randn(2, 3))
+    steps = steps_of(web_of(w)[0]["a"])
+    assert steps["tanh"]["before"] == steps["relu"]["before"]

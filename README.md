@@ -107,6 +107,16 @@ A visão **Neurônios** mostra cada neurônio e as ligações entre eles. Há tr
 mouse aproxima. A cor do ponto é o valor do neurônio: azul é positivo e vermelho é negativo. A linha mostra o peso ou o sinal (peso × entrada).
 Aponte para um neurônio para ver as ligações dele. Clique para fixar e ver os valores.
 
+![Etapas da camada](docs/etapas.png)
+
+Ativação, dropout, normalização e pooling não criam neurônios. Eles aparecem como etapas da camada:
+
+- **Ativação** (ReLU, GELU, tanh e outras): o nome e a curva ficam junto da camada. No painel, você vê
+  a curva com os valores reais e o valor do neurônio antes e depois.
+- **Dropout**: um × marca cada neurônio desligado neste passo de treino. Na inferência, o dropout não
+  desliga nada. Um neurônio que já estava em zero não recebe o ×.
+- **Normalização e pooling**: o painel mostra o valor antes e depois. No pooling, só o valor depois.
+
 | Tipo de camada | O que é um neurônio | O que a ligação mostra |
 |---|---|---|
 | Linear, Dense, `x @ W` | cada valor | o peso exato |

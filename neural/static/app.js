@@ -211,10 +211,10 @@ function buildGraph(g) {
   box.replaceChildren(s("svg", { width: W, height: H }, ...edges.map((e) => e.el)), ...g.nodes.map((n) => {
     const { x, y } = pos.get(n.id), thumb = h("canvas", { className: "map" });
     const flag = h("span", { className: "flag", textContent: "!", hidden: true }), shape = h("span");
-    const special = n.kind === "input" || n.kind === "output";
+    const special = n.kind === "input" || n.kind === "output", act = /activation=(\w+)/.exec(n.info ?? "")?.[1]; // Keras: ativação dentro da camada
     const el = h("button", { type: "button", className: `node ${n.kind}`, onclick: () => select(n.id) },
       h("span", { className: "text" }, h("span", { className: "type", textContent: n.type }),
-        special || n.id === n.type ? null : h("span", { textContent: n.id, title: n.id }), shape), flag, thumb);
+        special || (n.id === n.type && !act) ? null : h("span", { textContent: [n.id, act].filter(Boolean).join(" + "), title: n.id }), shape), flag, thumb);
     el.style.cssText = `left:${x}px;top:${y}px;width:${CARD.w}px;height:${CARD.h}px`;
     cards.set(n.id, { el, thumb, flag, shape });
     return el;

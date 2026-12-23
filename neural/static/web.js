@@ -1,5 +1,5 @@
 // Teia: cada neurônio é um ponto; cada ligação é uma linha com o valor real.
-import { divColor, h, hideTip, int, num, paint, showTip } from "./charts.js";
+import { divColor, h, hideTip, int, num, paint, s as svg, showTip } from "./charts.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -46,7 +46,9 @@ export function createWeb({ onFocus, onOpen }) {
     for (const k of ["ink", "ink-2", "axis", "surface", "grid", "blue", "neg", "orange"]) tokens[k] = style.getPropertyValue(`--${k}`).trim();
   }
   const unitName = (c, i) => int(c.index ? c.index[i] : i);
-  const label = (c) => (c.type === "Entrada" || c.id === c.type ? c.type : `${c.type} ${c.id}`);
+  const label = (c) => (c.type === "Entrada" || c.id === c.type ? c.type : c.id.startsWith(`${c.type}#`) ? c.id : `${c.type} ${c.id}`);
+  const isOff = (c, i) => c.steps.some((t) => t.off?.[i] > .999); // o dropout zerou o neurônio inteiro
+  const plainName = (t) => t.replace(/alization$/, "").replace(/(Pool)(ing)?\dd$/i, "$1").replace(/_?\d?d$/, "").replace(/^relu$/, "ReLU").replace(/^gelu$/, "GELU").replace(/^./, (x) => x.toUpperCase());
 
   // ---------- câmera ----------
   const dist = () => Math.max(1300, (floor?.span ?? 0) * 1.5);
@@ -105,21 +107,21 @@ export function createWeb({ onFocus, onOpen }) {
       });
       return;
     }
-    const top = 44, room = H - top - 14, step = Math.max(STEP, W / depth);
+    const top = W < 640 ? 150 : 62, room = H - top - 14, step = Math.max(STEP, W / depth);
     rows.forEach((group, d) => {
       const slot = room / group.length;
       group.forEach((c, g) => {
-        const usable = slot - (group.length > 1 ? 34 : 6), wide = step * .5;
+        const usable = slot - (group.length > 1 ? 62 : 6), wide = step * .5;
         // Camadas grandes viram um bloco com várias fileiras.
         let per = 1;
         while (per < c.n && (usable / Math.ceil(c.n / per)) < Math.min(c.n > 40 ? 40 : 15, wide / per)) per++;
         if (c.n === 784 && c.type === "Entrada") per = 28;
         const lines = Math.ceil(c.n / per), gap = Math.min(c.images ? 46 : 30, usable / lines, per > 1 ? wide / per : 46);
         c.r = Math.max(.8, Math.min(c.images ? 20 : 11, gap * .42)); c.ring = 0;
-        const x0 = (d + .5) * step - ((per - 1) * gap) / 2, y0 = top + g * slot + (group.length > 1 ? 26 : 0) + (usable - (lines - 1) * gap) / 2;
+        const x0 = (d + .5) * step - ((per - 1) * gap) / 2, y0 = top + g * slot + (group.length > 1 ? 54 : 0) + (usable - (lines - 1) * gap) / 2;
         c.x = []; c.y = [];
         for (let i = 0; i < c.n; i++) { c.x.push(x0 + (i % per) * gap); c.y.push(y0 + Math.floor(i / per) * gap); }
-        c.wide = step; c.cx = (d + .5) * step; c.cy = group.length > 1 ? top + g * slot + 8 : 16;
+        c.wide = step; c.cx = (d + .5) * step; c.cy = group.length > 1 ? top + g * slot + 40 : top - 16;
       });
     });
   }
@@ -295,6 +297,7 @@ export function createWeb({ onFocus, onOpen }) {
     if (p && pick.unit != null && pick.unit < p.n) ring(p, pick.unit, 4, 1, 2);
     ripples = ripples.filter((r) => now - r.start < RIPPLE && byId.get(r.id)?.n > r.unit);
     for (const r of ripples) for (const lag of [0, .22]) { const t = (now - r.start) / RIPPLE - lag; if (t > 0) ring(byId.get(r.id), r.unit, 4 + ease(Math.min(1, t)) * 90, (1 - Math.min(1, t)) * .7, 2); }
+    crosses(ctx, LIGHT.ink);
     if (moving) return;
     ctx.shadowColor = "#03050c"; ctx.shadowBlur = 6; ctx.textAlign = "center"; ctx.fillStyle = LIGHT.ink;
     const alpha = (c) => (!pick || pick.id === c.id || c.on?.some(Boolean) ? 1 : .35);
@@ -307,14 +310,11 @@ export function createWeb({ onFocus, onOpen }) {
         ctx.globalAlpha = .82; ctx.fillStyle = "#0a0f1e"; ctx.beginPath(); ctx.roundRect(x - w / 2 - 9, y - 11, w + 18, 22, 11); ctx.fill();
         ctx.globalAlpha = 1; ctx.fillStyle = LIGHT.ink; ctx.fillText(text, x, y + 4.5);
       }
-    } else for (const c of cols) {
+    } else names(ctx, cols.map((c) => {
       const [x, base] = project(c.cx, c.cy);
-      const y = kind === "space" ? Math.min(...[0, Math.min(c.per, c.n) - 1].map((i) => { const flat = c.pics ? c.r : 0, [, py, s] = project(c.x[i], c.y[i] - flat, c.z[i] - flat); return py - (flat ? 0 : c.r * s) - 14; })) : base; // acima do canto mais alto da placa
-      const room = c.wide * view.k * (kind === "space" ? Math.cos(cam.yaw + sway * turn) * .95 : 1) - 8, up = kind === "space" ? 14 : 0;
-      ctx.globalAlpha = alpha(c); ctx.fillStyle = LIGHT.ink; ctx.font = `600 13.5px ${font}`;
-      ctx.fillText(ctx.measureText(label(c)).width <= room ? label(c) : clip(ctx, c.id, room), x, y - up);
-      ctx.fillStyle = LIGHT.soft; ctx.font = `12px ${font}`; ctx.fillText(ctx.measureText(count(c)).width <= room ? count(c) : int(c.count), x, y + 16 - up);
-    }
+      const y = kind === "space" ? Math.min(...[0, Math.min(c.per, c.n) - 1].map((i) => { const flat = c.pics ? c.r : 0, [, py, s] = project(c.x[i], c.y[i] - flat, c.z[i] - flat); return py - (flat ? 0 : c.r * s) - 12; })) : base; // acima do canto mais alto da placa
+      return { c, x, y, alpha: alpha(c) };
+    }), { ink: LIGHT.ink, soft: LIGHT.soft, line: "#5b6b86", accent: "#7db4ff" });
     for (const c of cols) if (c.names && c.r * view.k > 3) {
       const top = c.values ? c.values.indexOf(Math.max(...c.values)) : -1;
       for (let i = 0; i < c.n; i++) {
@@ -327,6 +327,75 @@ export function createWeb({ onFocus, onOpen }) {
       }
     }
     ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  }
+
+  // Um × em cada neurônio que o dropout desligou neste passo.
+  function crosses(ctx, color) {
+    ctx.strokeStyle = color; ctx.lineCap = "round";
+    for (const c of cols) for (let i = 0; i < c.n; i++) {
+      if (!isOff(c, i)) continue;
+      const [x, y, s] = project(c.x[i], c.y[i], c.z[i]), r = c.r * s * .5;
+      if (r < 1.2) continue;
+      ctx.globalAlpha = c.on?.[i] === 0 ? .15 : .85; ctx.lineWidth = Math.min(2, r * .4);
+      ctx.beginPath(); ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  // Nomes das camadas. Sem espaço ao lado, o nome sobe para uma linha livre em vez de ser cortado.
+  function names(ctx, items, color) {
+    const W = canvas.clientWidth, font = "'Hanken Grotesk', sans-serif", narrow = W < 640, chosen = lit()?.id, placed = [];
+    const wide = (text, f) => { ctx.font = `${f} ${font}`; return ctx.measureText(text).width; };
+    for (const it of items) {
+      const { c } = it, kinds = narrow ? ["activation", "dropout"] : ["norm", "activation", "dropout"];
+      const path = c.id.split("."), digits = /^\d+$/.test(path.at(-1)); // nn.Sequential: só o número não diz nada
+      it.name = (narrow && c.type !== "Entrada" && !(digits && path.length < 2) ? path.slice(digits ? -2 : -1).join(".") : label(c));
+      if (it.name.length > 34) it.name = `…${it.name.slice(-33)}`; // o fim do nome diz mais que o começo
+      it.sub = narrow ? int(c.count) : count(c);
+      const steps = c.steps.filter((t) => kinds.includes(t.kind));
+      it.steps = [...new Set(steps.map((t) => plainName(t.type)))].join(" · ");
+      it.curve = steps.find((t) => t.curve)?.curve;
+      it.icon = it.curve ? 20 : 0;
+      it.w = Math.max(wide(it.name, "600 13.5px"), wide(it.sub, "12px"), it.steps ? wide(it.steps, "500 12px") + it.icon : 0);
+      it.h = it.steps ? 45 : 30;
+      it.cx = Math.max(it.w / 2 + 6, Math.min(W - it.w / 2 - 6, it.x));
+    }
+    const hits = (it, y, pad) => placed.find((p) => Math.abs(p.cx - it.cx) < (p.w + it.w) / 2 + pad && y > p.y - p.h - pad / 2 && y - it.h < p.y + pad / 2);
+    for (const it of [...items].sort((a, b) => (b.c.id === chosen) - (a.c.id === chosen) || a.c.depth - b.c.depth)) {
+      const { c } = it;
+      let y = it.y, p;
+      while ((p = hits(it, y, 12))) y = p.y - p.h - 7;
+      let lift = it.y - y;
+      // Fica na linha anterior enquanto ela servir, para o nome não pular quando a câmera balança.
+      if (c.lift != null && c.lift < lift + 60 && c.lift >= lift && !hits(it, it.y - c.lift, 2)) lift = c.lift;
+      else if (c.lift < lift && !hits(it, it.y - c.lift, 4)) lift = c.lift;
+      it.y -= lift; c.lift = lift;
+      if (lift && it.y - it.h < -4) { c.lift = null; continue; } // não há espaço: o nome aparece ao escolher a camada
+      placed.push({ cx: it.cx, w: it.w, h: it.h, y: it.y });
+    }
+    for (const it of items) if (it.c.lift > 6) { // linha fina até a camada, sem passar por cima de outros nomes
+      ctx.globalAlpha = it.alpha * .8; ctx.strokeStyle = color.line; ctx.lineWidth = 1; ctx.beginPath();
+      let y = it.y + 5;
+      const end = it.y + it.c.lift + 6, over = placed.filter((p) => Math.abs(p.cx - it.x) < p.w / 2 + 3 && p.y > y && p.y - p.h < end).sort((a, b) => a.y - b.y);
+      for (const p of [...over, { y: 0, h: -end }]) { const stop = Math.min(end, p.y - p.h - 2); if (stop > y) { ctx.moveTo(it.x, y); ctx.lineTo(it.x, stop); } y = Math.max(y, p.y + 5); }
+      ctx.stroke();
+    }
+    ctx.textAlign = "center";
+    for (const it of items) {
+      if (it.c.lift == null) continue;
+      let y = it.y - (it.steps ? 31 : 16);
+      const write = (text, f, fill, x = it.cx) => { ctx.font = `${f} ${font}`; ctx.fillStyle = fill; ctx.fillText(text, x, y); y += 15.5; };
+      ctx.globalAlpha = it.alpha;
+      write(it.name, "600 13.5px", color.ink); write(it.sub, "12px", color.soft);
+      if (!it.steps) continue;
+      if (it.curve) { // miniatura da curva real da ativação
+        const { x: xs, y: ys } = it.curve, x0 = it.cx - (wide(it.steps, "500 12px") + it.icon) / 2, lo = Math.min(...ys), hi = Math.max(...ys);
+        ctx.strokeStyle = color.accent; ctx.lineWidth = 1.6; ctx.lineJoin = "round"; ctx.beginPath();
+        xs.forEach((v, i) => ctx.lineTo(x0 + ((v - xs[0]) / (xs.at(-1) - xs[0] || 1)) * 14, y - 1 - ((ys[i] - lo) / (hi - lo || 1)) * 8));
+        ctx.stroke();
+      }
+      write(it.steps, "500 12px", color.accent, it.cx + it.icon / 2);
+    }
+    ctx.globalAlpha = 1;
   }
 
   function renderLinks() {
@@ -404,11 +473,14 @@ export function createWeb({ onFocus, onOpen }) {
       }
     }
     ctx.globalAlpha = 1; ctx.textAlign = "center";
+    const onScreen = (f) => { ctx.save(); ctx.setTransform(ctx.canvas.width / canvas.clientWidth, 0, 0, ctx.canvas.height / canvas.clientHeight, 0, 0); f(); ctx.restore(); };
+    onScreen(() => crosses(ctx, ink));
     if (moving) return;
-    if (layout() === "columns") for (const c of cols) {
-      ctx.fillStyle = ink; ctx.font = `600 13px ${font}`; ctx.fillText(ctx.measureText(label(c)).width <= c.wide - 8 ? label(c) : clip(ctx, c.id, c.wide - 8), c.cx, c.cy);
-      ctx.fillStyle = tokens["ink-2"]; ctx.font = `12px ${font}`; ctx.fillText(c.wide > 100 ? count(c) : int(c.count), c.cx, c.cy + 15);
-    } else { // nomes por cima, com fundo, no topo de cada anel
+    if (layout() === "columns") onScreen(() => names(ctx, cols.map((c) => {
+      const [x, y] = project(c.cx, c.cy);
+      return { c, x, y, alpha: 1 };
+    }), { ink, soft: tokens["ink-2"], line: axis, accent: tokens.blue }));
+    else { // nomes por cima, com fundo, no topo de cada anel
       ctx.font = `600 12px ${font}`;
       const seen = new Map();
       for (const c of cols) seen.set(c.depth, [...(seen.get(c.depth) ?? []), c]);
@@ -418,11 +490,6 @@ export function createWeb({ onFocus, onOpen }) {
         ctx.globalAlpha = 1; ctx.fillStyle = ink; ctx.fillText(text, list[0].cx, y + 4);
       }
     }
-  }
-  function clip(ctx, text, room) {
-    if (ctx.measureText(text).width <= room) return text;
-    while (text.length > 3 && ctx.measureText(`${text}…`).width > room) text = text.slice(0, -1);
-    return `${text}…`;
   }
 
   // ---------- fluxo animado ----------
@@ -507,7 +574,6 @@ export function createWeb({ onFocus, onOpen }) {
     box.hidden = !focus || !data || !visible;
     if (box.hidden) { panelKey = ""; return; }
     const c = byId.get(focus.id), unit = focus.unit, one = unit != null;
-    const via = c.via.length ? ` Inclui ${c.via.join(", ")}.` : "";
     const sides = !one ? [] : [["Recebe de", "to", "from", "b", "a"], ["Envia para", "from", "to", "a", "b"]].map(([title, mine, other, me, you]) => {
       const rows = data.links.filter((l) => l[mine] === c.id && l.a).flatMap((l) =>
         l[me].map((u, i) => u === unit && { col: byId.get(l[other]), unit: l[you][i], w: l.w?.[i], s: l.s?.[i], kind: l.kind }).filter(Boolean));
@@ -527,13 +593,41 @@ export function createWeb({ onFocus, onOpen }) {
     const parts = [h("div", { className: "panel-head" }, h("h2", { textContent: one ? `${label(c)}, neurônio ${unitName(c, unit)}` : label(c) }),
         h("button", { type: "button", className: "icon", textContent: "×", "aria-label": "Soltar a seleção", onclick: () => setFocus(null) })),
       one ? h("p", { className: "value", textContent: num(value) }) : null,
-      h("p", { className: "muted", textContent: one ? `Valor na primeira amostra.${via}` : `${count(c)}.${via} Clique em um neurônio para ver as ligações dele.` }), ...sides,
+      h("p", { className: "muted", textContent: one ? "Valor na primeira amostra." : `${count(c)}. Clique em um neurônio para ver as ligações dele.` }), stepList(c, unit), ...sides,
       h("button", { type: "button", className: "wide", textContent: "Ver a camada em detalhe", onclick: () => onOpen(c.id) })];
     // Guarda o foco do teclado, porque os quadros chegam várias vezes por segundo.
     const at = [...box.querySelectorAll("button")].indexOf(document.activeElement), key = [focus.id, unit].join();
     box.replaceChildren(...parts.filter(Boolean));
     if (at >= 0) (box.querySelectorAll("button")[key === panelKey ? at : 0])?.focus();
     panelKey = key;
+  }
+
+  // Ativação, dropout, normalização e pooling: o valor antes e depois de cada etapa.
+  function stepList(c, unit) {
+    const list = c.steps.filter((t) => t.kind !== "shape"), one = unit != null;
+    if (!list.length) return null;
+    const text = (t) => {
+      const zero = t.after?.filter((v) => v === 0).length;
+      if (t.kind === "dropout") {
+        if (!t.off) return t.before ? "sem efeito na inferência" : "";
+        if (one) return t.off[unit] > .999 ? "desligado neste passo" : t.off[unit] > 0 ? `${Math.round(t.off[unit] * 100)}% dos valores desligados` : t.before[unit] === 0 ? "já estava em zero" : `${num(t.before[unit])} → ${num(t.after[unit])}`;
+        const off = t.off.filter((v) => v > .999).length, share = t.off.reduce((a, v) => a + v, 0) / t.off.length;
+        return t.exact ? `desligou ${int(off)} de ${int(c.n)}` : `desligou ${Math.round(share * 100)}% dos valores`;
+      }
+      if (one && t.after) return t.before ? `${num(t.before[unit])} → ${num(t.after[unit])}` : num(t.after[unit]);
+      return t.kind === "activation" && zero ? `${int(zero)} de ${int(c.n)} em zero` : "";
+    };
+    return h("div", { className: "steps" }, h("h3", { textContent: "Etapas da camada" }), ...list.flatMap((t) => [
+      h("div", { className: "step" }, h("span", { textContent: plainName(t.type) }), h("span", { textContent: text(t) })),
+      t.curve ? curve(t, one && t.exact && t.before ? unit : null) : null]).filter(Boolean));
+  }
+  function curve(t, unit) { // valores reais: antes no eixo x, depois no eixo y
+    const { x, y } = t.curve, W = 260, H = 96, P = 9, x0 = Math.min(0, x[0]), x1 = Math.max(0, x.at(-1)), y0 = Math.min(0, ...y), y1 = Math.max(0, ...y);
+    const X = (v) => P + ((v - x0) / (x1 - x0 || 1)) * (W - 2 * P), Y = (v) => H - P - ((v - y0) / (y1 - y0 || 1)) * (H - 2 * P);
+    return svg("svg", { class: "curve", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Curva de ${plainName(t.type)}: antes de ${num(x[0])} a ${num(x.at(-1))}, depois de ${num(Math.min(...y))} a ${num(Math.max(...y))}` },
+      svg("line", { class: "base", x1: P, x2: W - P, y1: Y(0), y2: Y(0) }), svg("line", { class: "base", x1: X(0), x2: X(0), y1: P, y2: H - P }),
+      svg("polyline", { class: "line", points: x.map((v, i) => `${X(v)},${Y(y[i])}`).join(" ") }),
+      ...(unit == null ? [] : [svg("circle", { cx: X(t.before[unit]), cy: Y(t.after[unit]), r: 5.5 })]));
   }
 
   // ---------- mouse e toque ----------
@@ -571,7 +665,7 @@ export function createWeb({ onFocus, onOpen }) {
     if (e.pointerType === "mouse") aim(n);
     if (!n) return hideTip();
     const c = byId.get(n.id);
-    showTip(e, num(c.values?.[n.unit]), `${label(c)}, neurônio ${unitName(c, n.unit)}`);
+    showTip(e, num(c.values?.[n.unit]), `${label(c)}, neurônio ${unitName(c, n.unit)}${isOff(c, n.unit) ? ", desligado pelo dropout" : ""}`);
   });
   canvas.addEventListener("pointerup", (e) => { if (drag && !drag.moved) setFocus(hit(e)); drag = null; canvas.classList.remove("dragging"); });
   canvas.addEventListener("pointercancel", () => { drag = null; canvas.classList.remove("dragging"); });
@@ -598,8 +692,8 @@ export function createWeb({ onFocus, onOpen }) {
       return { k, x: W / 2 - ((b[0] + b[2]) / 2) * k, y: H / 2 + 14 - ((b[1] + b[3]) / 2) * k };
     }
     const W = canvas.clientWidth, H = canvas.clientHeight, depth = Math.max(0, ...cols.map((c) => c.depth)) + 1;
-    const k = layout() === "columns" ? Math.min(1, W / (depth * STEP)) : 1;
-    return { k, x: 0, y: (H * (1 - k)) / 2 };
+    const narrow = layout() === "columns" && W < 640, k = layout() === "columns" ? Math.min(1, (W - (narrow ? 22 : 0)) / (depth * Math.max(STEP, W / depth))) : 1;
+    return { k, x: 0, y: narrow ? Math.max(H * (1 - k) - 8, 0) : (H * (1 - k)) / 2 }; // no celular, o espaço de cima fica para os nomes
   }
   $("web-fit").onclick = () => { if (layout() === "space") cam = { ...HOME }; travel(home()); };
   const stage = canvas.parentElement;
@@ -629,7 +723,7 @@ export function createWeb({ onFocus, onOpen }) {
     show(on) { visible = on; renderFocus(); if (on) draw(); },
     reveal(node) { const id = nodeCol.get(node); if (id) setFocus({ id, unit: null }, true); },
     release() { if (focus) setFocus(null); },
-    clear(text) { data = null; graph = ""; message = text; focus = hover = null; renderFocus(); $("web-note").textContent = ""; draw(); },
+    clear(text) { data = null; graph = ""; message = text; focus = hover = null; renderFocus(); $("web-off").hidden = true; $("web-note").textContent = ""; draw(); },
     update(d, gid) {
       if (!d) return this.clear("A teia não está disponível para este modelo.");
       data = d;
@@ -641,10 +735,11 @@ export function createWeb({ onFocus, onOpen }) {
         if (labels && c.nodes.includes("output") && c.n === labels.length) c.names = labels;
         if (c.images) c.pics = Array.from({ length: c.n }, (_, i) => { const k = document.createElement("canvas"); paint(k, c.images, i); return k; });
         const o = old.get(c.id); // a posição só muda quando o grafo muda
-        if (o && gid === graph) for (const k of ["x", "y", "z", "r", "cx", "cy", "ring", "wide", "per", "morph", "on", "was"]) c[k] = o[k];
+        if (o && gid === graph) for (const k of ["x", "y", "z", "r", "cx", "cy", "ring", "wide", "per", "morph", "on", "was", "lift"]) c[k] = o[k];
         c.level = c.values?.map((v) => (v ?? 0) / c.max);
         c.before = o?.level?.length === c.n ? o.level : null;
       }
+      $("web-off").hidden = !cols.some((c) => Array.from({ length: c.n }, (_, i) => i).some((i) => isOff(c, i)));
       valueStart = performance.now();
       for (const l of d.links) if (l.w) l.max = Object.fromEntries(["w", "s"].map((k) => [k, l[k].reduce((a, v) => Math.max(a, Math.abs(v)), 0)]));
       if (gid !== graph) {

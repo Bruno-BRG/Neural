@@ -371,6 +371,19 @@ class KerasWatcher(Watcher):
             return original(*args, **kwargs)
         inputs = tensors((args, kwargs))
         sources = rec.tags.sources(inputs)
+        activation = getattr(getattr(layer, "activation", None), "__name__", None)
+        if isinstance(layer, keras.layers.RNN) or activation == "linear":
+            activation = None
+        inner = activation and not isinstance(layer, keras.layers.Activation)
+        raw = []  # valores antes da ativação embutida na camada
+        applied = layer.activation if inner and rec.web is not None else None
+
+        def spy(x, *a, **k):
+            raw[:] = tensors(x)[:1]
+            return applied(x, *a, **k)
+
+        if applied:
+            object.__setattr__(layer, "activation", spy)
         self._sync()
         start = time.perf_counter()
         self._leaf += 1
@@ -378,6 +391,8 @@ class KerasWatcher(Watcher):
             out = original(*args, **kwargs)
         finally:
             self._leaf -= 1
+            if applied:
+                object.__setattr__(layer, "activation", applied)
         self._sync()
         now = time.perf_counter()
         outs = tensors(out)
@@ -387,9 +402,6 @@ class KerasWatcher(Watcher):
         try:
             nid = rec.unique(path)
             kind = type(layer).__name__
-            activation = getattr(getattr(layer, "activation", None), "__name__", None)
-            if isinstance(layer, keras.layers.RNN) or activation == "linear":
-                activation = None
             array = self._array(outs[0], layer)
             merge = keras_weights.MERGES.get(kind)
             self._node(
@@ -397,7 +409,9 @@ class KerasWatcher(Watcher):
                 ms=(now - start) * 1e3, info=self._info(layer, activation), activation=activation,
                 params=[self._variable_names[id(v)] for v in layer.weights
                         if id(v) in self._variable_names],
-                web=lambda: self._web(layer, inputs, array, activation))
+                web=lambda: {
+                    **self._web(layer, inputs, array), "via": activation if inner else None,
+                    "raw": self._array(raw[0], layer).first() if raw else None})
             if isinstance(layer, keras.layers.MultiHeadAttention) and len(outs) > 1:
                 rec.details[nid]["attention"] = summary.attention_maps(outs[1].numpy()[0])
             if rec.mode == "train":
@@ -410,13 +424,12 @@ class KerasWatcher(Watcher):
         rec.overhead += time.perf_counter() - now
         return out
 
-    def _web(self, layer, inputs, array, activation):
+    def _web(self, layer, inputs, array):
         first = array.first()
         last = array.channels_last and array.raw.ndim == 3
         return {"weights": keras_weights.read(layer, inputs, first,
                                               lambda t: self._array(t, layer), self._channels_last),
-                "role": keras_weights.role(layer, last),
-                "via": activation if not isinstance(layer, keras.layers.Activation) else None}
+                "role": keras_weights.role(layer, last)}
 
     @staticmethod
     def _info(layer, activation):

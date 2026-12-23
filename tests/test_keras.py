@@ -284,3 +284,17 @@ def test_error_in_model_leaves_it_usable(start):  # noqa: F811
 def test_unknown_model_has_a_clear_message():
     with pytest.raises(TypeError, match="não reconhecido"):
         neural.watch(object())
+
+
+def test_steps_inside_layers(start):  # noqa: F811
+    model = keras.Sequential([keras.Input((6,)), L.Dense(40, activation="tanh", name="d"),
+                              L.Dropout(0.5, name="drop"), L.Dense(3, name="head")])
+    w = start(model)
+    x = X[:16, :6, 0, 0]
+    compiled(model).fit(x, Y[:16], batch_size=16, shuffle=False, verbose=0)
+    tanh, drop = web_of(w)[0]["d"]["steps"]
+    assert tanh["kind"] == "activation" and drop["kind"] == "dropout"
+    assert np.tanh(tanh["before"]) == pytest.approx(tanh["after"], abs=1e-3)
+    assert 5 < sum(v == 1 for v in drop["off"]) < 35
+    assert model.get_layer("d").activation is keras.activations.tanh
+    assert "activation" in vars(model.get_layer("d"))

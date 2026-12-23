@@ -15,6 +15,14 @@ MAX_UNITS = 1024     # neurônios enviados por coluna
 MAX_LINKS = 6000     # ligações enviadas por par de colunas
 MAX_IMAGES = 64
 IMAGE_SIDE = 28
+CURVE_POINTS = 48    # pontos da curva de uma ativação
+ACTIVATIONS = {
+    "relu", "relu6", "leakyrelu", "prelu", "rrelu", "elu", "selu", "celu", "gelu", "silu", "swish",
+    "mish", "sigmoid", "logsigmoid", "hardsigmoid", "hardswish", "hardsilu", "hardtanh", "tanh",
+    "tanhshrink", "softplus", "softsign", "softmax", "logsoftmax", "softmin", "threshold",
+    "hardshrink", "softshrink", "exponential", "quickgelu", "newgeluactivation", "geluactivation",
+}
+SHAPES = {"flatten", "unflatten", "reshape", "view", "permute", "identity", "zeropadding2d"}
 MERGES = {"add", "sub", "mul", "div", "cat", "maximum", "minimum", "average"}
 
 
@@ -55,6 +63,31 @@ def _unit_values(t, axis):
     return t.mean(axis=others) if others else t
 
 
+def step_kind(name):
+    """Família de uma etapa que só muda o valor dos neurônios."""
+    n = name.lower().replace("_", "")
+    if "dropout" in n or n in ("droppath", "stochasticdepth"):
+        return "dropout"
+    if n in ACTIVATIONS or n.rstrip("0123456789") in ACTIVATIONS:
+        return "activation"
+    return ("norm" if "norm" in n else "pool" if "pool" in n
+            else "shape" if n in SHAPES else "other")
+
+
+def _curve(x, y):
+    """Pares reais (antes, depois), espaçados ao longo do eixo x."""
+    x, y = x.ravel(), y.ravel()
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if x.size < 2:
+        return None
+    order = np.argsort(x)
+    x, y = x[order], y[order]
+    at = np.searchsorted(x, np.linspace(x[0], x[-1], CURVE_POINTS)).clip(0, x.size - 1)
+    at = np.unique(at)
+    return {"x": _round(x[at]), "y": _round(y[at])}
+
+
 def _clean(a):
     return np.nan_to_num(a, nan=0.0, posinf=0.0, neginf=0.0)
 
@@ -67,7 +100,7 @@ class Column:
     def __init__(self, nid, kind_name, count, last, sample, total, depth):
         self.id, self.type, self.count, self.last = nid, kind_name, count, last
         self.depth, self.total = depth, total
-        self.nodes, self.via = [nid], []
+        self.nodes, self.steps = [nid], []
         self.sample = None
         self.update(sample, total)
 
@@ -75,18 +108,43 @@ class Column:
         axis = _axis(sample, self.count, self.last)
         if axis is None:
             return False
-        self.sample, self.axis, self.total = sample.copy(), axis, total
+        self.sample, self.axis, self.total = sample, axis, total
         if sample.ndim > 1:
             self.last = axis == sample.ndim - 1  # um transpose pode ter mudado a posição
         return True
+
+    def step(self, nid, name, before, sample, total):
+        """Etapa sem pesos: guarda o valor de cada neurônio antes e depois dela."""
+        kind, step = step_kind(name), {"id": nid, "type": name}
+        same = before is not None and before.shape == sample.shape
+        axis = self.axis if self.sample is not None else None
+        if self.update(sample, total):
+            step["after"] = _unit_values(sample, self.axis)
+            if same and self.axis == axis:
+                step["before"] = _unit_values(before, axis)
+                if kind == "dropout" and not np.array_equal(before, sample):
+                    # Parte dos valores de cada neurônio que o dropout trocou por zero.
+                    step["off"] = _unit_values((sample == 0) & (before != 0), axis)
+        if same and kind == "activation" and (sample.ndim == 1 or "softm" not in name.lower()):
+            step["curve"] = _curve(before, sample)
+        self.steps.append({**step, "kind": kind, "exact": sample.ndim == 1})
+
+    def _steps(self, idx):
+        def units(v):  # um flatten pode ter mudado a quantidade de neurônios
+            if v is None or len(v) != self.count:
+                return None
+            return _round(v if idx is None else v[idx])
+        return [{**s, **{k: units(s.get(k)) for k in ("before", "after", "off")}}
+                for s in self.steps]
 
     def index(self):
         return None if self.count <= MAX_UNITS else summary.regular_index(self.count, MAX_UNITS)
 
     def payload(self):
         out = {"id": self.id, "type": self.type, "count": self.count, "depth": self.depth,
-               "nodes": self.nodes, "via": self.via, "values": None, "images": None}
+               "nodes": self.nodes, "values": None, "images": None}
         idx = self.index()
+        out["steps"] = self._steps(idx)
         out["index"] = idx.tolist() if idx is not None else None
         if self.sample is None:
             return out
@@ -102,23 +160,28 @@ class Column:
 class WebBuilder:
     def __init__(self):
         self.columns, self.links, self.of = {}, [], {}
+        self.samples = {}  # saída de cada nó, na primeira amostra
 
-    def add(self, nid, kind_name, sources, sample, total, weights=None, role=None, via=None):
+    def add(self, nid, kind_name, sources, sample, total, weights=None, role=None, via=None,
+            raw=None):
         """Registra um nó do grafo, na ordem de execução.
 
         sample: primeira amostra da saída. total: valores da saída no lote inteiro.
         role:   "features" (neurônios na última dimensão), "conv" (canais na primeira),
                 "embedding", "matrix" (mistura neurônios de forma desconhecida) ou None.
         via:    ativação aplicada dentro da própria camada.
+        raw:    primeira amostra antes dessa ativação.
         """
+        # Cópia: uma operação "in place" pode mudar o tensor depois.
+        self.samples[nid] = sample = (sample.reshape(1) if sample.ndim == 0 else sample).copy()
         origins = list(dict.fromkeys(self.of[s] for s in sources if s in self.of))
         merge = len(origins) > 1
         if len(origins) == 1 and weights is None and role is None:
             col = self.columns[origins[0]]
             self.of[nid] = col.id
             col.nodes.append(nid)
-            if col.update(sample, total):
-                col.via.append(kind_name)
+            before = next((self.samples[s] for s in sources if s in self.samples), None)
+            col.step(nid, kind_name, before, sample, total)
             return
         if weights:
             last = weights.last
@@ -126,13 +189,11 @@ class WebBuilder:
             last = True
         else:
             last = role != "conv" and bool(origins) and all(self.columns[o].last for o in origins)
-        if sample.ndim == 0:
-            sample = sample.reshape(1)
         count = sample.shape[-1 if last else 0]
         depth = max((self.columns[o].depth for o in origins), default=-1) + 1
         dst = self.columns[nid] = Column(nid, kind_name, count, last, sample, total, depth)
         if via:
-            dst.via.append(via)
+            dst.step(nid, via, raw, sample, total)
         self.of[nid] = nid
         if origins and weights and self._weights(self.columns[origins[0]], dst, weights):
             origins = origins[1:]

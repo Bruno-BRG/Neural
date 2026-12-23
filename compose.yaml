@@ -1,0 +1,27 @@
+# Publicação em uma VPS. Passo a passo em docs/publicar.md.
+services:
+  site:
+    build: .
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]   # só a própria máquina acessa sem HTTPS
+    volumes: ["dados:/data"]
+    environment:
+      NEURAL_INVITE: ${NEURAL_INVITE:-}
+      NEURAL_SIGNUP: ${NEURAL_SIGNUP:-}
+      NEURAL_DEMO: ${NEURAL_DEMO:-}
+
+  https:                             # não ligue se a VPS já usa nginx ou outro proxy
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [site]
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMINIO: ${DOMINIO:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificados:/data
+
+volumes:
+  dados:
+  certificados:

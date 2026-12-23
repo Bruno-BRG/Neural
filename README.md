@@ -180,9 +180,8 @@ guarda as ligações mais fortes de cada neurônio.
 python -m neural.hub          # http://127.0.0.1:8000, com o código de convite no terminal
 ```
 
-Para publicar, use o `Dockerfile`. O site precisa de **um só servidor**, sempre ligado, com um **disco
-permanente** na pasta `/data` e com HTTPS na frente. No Railway: crie um serviço com este repositório,
-adicione um volume em `/data` e gere um domínio.
+Para publicar em uma VPS com HTTPS, siga [docs/publicar.md](docs/publicar.md). O site usa **um só
+servidor**, com os dados na pasta `/data`.
 
 | Variável | Uso |
 |---|---|

@@ -1,0 +1,3 @@
+{$DOMINIO} {
+	reverse_proxy {$SITE:site:8000}
+}

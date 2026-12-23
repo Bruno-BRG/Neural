@@ -132,6 +132,7 @@ canvas.map { image-rendering: pixelated; display: block; }
 .web-panel:not(.gl) #web-gl { display: none; }
 .gl .zoom { right: 10px; bottom: 10px; }
 .gl .zoom button { background: rgba(16, 23, 42, .72); border-color: rgba(148, 170, 210, .28); color: #e4ebf7; backdrop-filter: blur(8px); }
+.gl .zoom button[aria-pressed="true"] { border-color: #7db4ff; color: #fff; }
 .gl .zoom button:hover { background: rgba(40, 56, 96, .85); }
 .gl .zoom button:focus-visible { outline-color: #fff; }
 .gl .legend i { background: linear-gradient(90deg, #ffd9dd, #ff3546, #131722, #2e84ff, #dcebff); }

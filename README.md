@@ -118,9 +118,10 @@ Ativação, dropout, normalização e pooling não criam neurônios. Eles aparec
 - **Normalização e pooling**: o painel mostra o valor do neurônio. Para a camada, ele mostra o desvio
   padrão antes e depois da normalização e o tamanho antes e depois do pooling.
 
-Na **Teia**, cada camada tem um cartão com essas etapas, ligado ao anel dela. Os pontos na curva são os
+No **3D** e na **Teia**, cada camada tem um cartão com essas etapas, ligado a ela. No 3D, o botão
+**Cartões** esconde ou mostra os cartões. Os pontos na curva são os
 neurônios da camada; σ é o desvio padrão. Clique em um cartão para escolher a camada. Em redes fundas, os cartões mostram
-menos detalhe para caber na tela.
+menos detalhe para caber na tela. No 3D, uma rede funda demais mostra só os nomes.
 
 | Tipo de camada | O que é um neurônio | O que a ligação mostra |
 |---|---|---|

@@ -91,15 +91,71 @@ export function createWeb({ onFocus, onOpen }) {
   const cardHeight = (c, level) => 44 + (level > 1 && c.values ? 16 : 0) + (level ? visibleSteps(c).reduce((a, t) => a + 18 + (level > 2 && t.curve ? 46 : 0), 0) : 0);
   const byDepth = () => [...cols].sort((a, b) => a.depth - b.depth);
   const pairs = (list) => list.reduce((rows, c, i) => { if (i % 2) rows.at(-1).push(c); else rows.push([c]); return rows; }, []);
+  // Celular. No 3D, as camadas da esquerda ficam na coluna da esquerda, para as linhas não se cruzarem.
+  function narrowRows() {
+    const list = byDepth(), top = Math.ceil(Math.ceil(list.length / 2) / 2) * 2;
+    if (layout() !== "space") return pairs(list);
+    return [list.slice(0, top), list.slice(top)].flatMap((part) => { const m = Math.ceil(part.length / 2); return pairs(part.slice(0, m).flatMap((c, i) => (part[m + i] ? [c, part[m + i]] : [c]))); });
+  }
   const rowHeight = (row) => Math.max(...row.map((c) => cardHeight(c, 3))) + 8;
-  function placeCards(W, H) {
+  // No 3D, `free` é a parte da tela que a rede pode usar, entre os cartões.
+  const plainFree = (H) => ({ top: 74, bottom: H - 46 });
+  let cardsOn = true, noRoom = false, free = { top: 0, bottom: 0 }, fitted = null;
+  const carded = () => layout() === "radial" || (layout() === "space" && cardsOn && cols.some((c) => c.card));
+  function placeSpaceCards(W, H) {
+    fitted = null; free = plainFree(H); noRoom = false;
+    for (const c of cols) c.card = null;
+    if (!cardsOn) return;
+    if (W < NARROW) {
+      const { cy, R } = placeCards(W, H, W * .42);
+      free = { top: cy - R - 2, bottom: cy + R + 2 };
+      return;
+    }
+    // Uma camada em cima e a seguinte embaixo, para as linhas ficarem curtas.
+    const list = byDepth(), rows = [list.filter((_, i) => i % 2 === 0), list.filter((_, i) => i % 2)], most = rows[0].length;
+    const w = Math.min(CARD, (W - 12) / most - 8), tallest = (row, l) => Math.max(0, ...row.map((c) => cardHeight(c, l)));
+    const level = [3, 2, 1].find((l) => tallest(rows[0], l) + tallest(rows[1], l) <= H * .54);
+    if (w < 146 || !level) { noRoom = true; $("web-cards").hidden = true; return; } // rede funda demais para cartões: ficam só os nomes
+    const at = (c) => project(c.cx, H / 2, 0, HOME, { x: 0, y: 0, k: 1 })[0], x0 = at(list[0]), x1 = at(list.at(-1)), wide = Math.min(W - 150, (x1 - x0) || 1);
+    rows.forEach((row, low) => {
+      const xs = row.map((c) => W / 2 + ((at(c) - (x0 + x1) / 2) / ((x1 - x0) || 1)) * wide - w / 2);
+      xs.forEach((x, i) => { xs[i] = Math.max(x, i ? xs[i - 1] + w + 8 : 10); });
+      for (let i = xs.length - 1; i >= 0; i--) xs[i] = Math.min(xs[i], i < xs.length - 1 ? xs[i + 1] - w - 8 : W - w - 10);
+      row.forEach((c, i) => { // embaixo, à direita, ficam os botões de zoom
+        const h = cardHeight(c, level), under = xs[i] + w > W - 330 ? 54 : 10;
+        c.card = { x: xs[i], y: low ? H - under - h : 10, w, h, level, low: !!low };
+      });
+    });
+    free = { top: 14, bottom: H - 14 };
+  }
+  // Enquadra a rede na vista 3D sem passar por baixo dos cartões.
+  function fitSpace(from, W, settle) {
+    const v = { x: 0, y: 0, k: 1 }, boxes = cols.map((c) => {
+      const b = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < c.n; i++) {
+        const [x, y, s] = project(c.x[i], c.y[i], c.z[i], { ...from }, v), r = c.r * s;
+        b[0] = Math.min(b[0], x - r); b[1] = Math.min(b[1], y - r); b[2] = Math.max(b[2], x + r); b[3] = Math.max(b[3], y + r);
+      }
+      return b;
+    });
+    const [x0, y0, x1, y1] = [0, 1, 2, 3].map((j) => Math[j < 2 ? "min" : "max"](...boxes.map((b) => b[j])));
+    const max = Math.min(1.6, (W - 90) / (x1 - x0), (free.bottom - free.top) / (y1 - y0)), mid = (free.top + free.bottom) / 2, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    const place = (k, cy) => ({ k, x: W / 2 - mx * k, y: cy - my * k }), cards = W < NARROW ? [] : cols.filter((c) => c.card).map((c) => c.card);
+    if (!cards.length) return place(max, mid);
+    if (from !== HOME && !settle && fitted) return place(Math.min(max, fitted.k), fitted.cy); // ao girar, a rede só se ajusta aos cartões quando a pessoa solta
+    const clear = (k, cy) => { const p = place(k, cy), gap = 16; return boxes.every((b) => cards.every((q) => b[0] * k + p.x > q.x + q.w + gap || b[2] * k + p.x + 6 < q.x - gap || b[1] * k + p.y > q.y + q.h + gap || b[3] * k + p.y < q.y - gap)); };
+    fitted = { k: max * .5, cy: mid };
+    search: for (let k = max; k > max * .5; k *= .97) for (let d = 0; d <= 130; d += 10) for (const cy of [mid - d, mid + d]) if (cy - ((y1 - y0) / 2) * k > 8 && cy + ((y1 - y0) / 2) * k < free.bottom + 6 && clear(k, cy)) { fitted = { k, cy }; break search; }
+    return place(fitted.k, fitted.cy);
+  }
+  function placeCards(W, H, R = W / 2 - 16) {
     const list = byDepth();
     if (W < NARROW) { // celular: duas colunas de cartões, acima e abaixo do desenho
-      const rows = pairs(list), half = Math.ceil(rows.length / 2), w = (W - 24) / 2, R = W / 2 - 16;
+      const rows = narrowRows(), half = Math.ceil(rows.length / 2), w = (W - 24) / 2;
       let y = 8, cy = 0;
       rows.forEach((row, i) => {
         if (i === half) { cy = y + R + 14; y += 2 * R + 28; }
-        row.forEach((c, j) => { c.card = { x: 8 + j * (w + 8), y, w, h: rowHeight(row) - 8, level: 3 }; });
+        row.forEach((c, j) => { c.card = { x: 8 + j * (w + 8), y, w, h: rowHeight(row) - 8, level: 3, low: i >= half }; });
         y += rowHeight(row);
       });
       return { cx: W / 2, cy: cy || y + R + 14, R };
@@ -119,8 +175,9 @@ export function createWeb({ onFocus, onOpen }) {
   }
   // No celular, a Teia fica mais alta para caber todos os cartões.
   function fitStage() {
-    const el = canvas.parentElement, W = canvas.clientWidth, tall = data && layout() === "radial" && W < NARROW && document.fullscreenElement !== el;
-    const height = tall ? `${Math.ceil(pairs(byDepth()).reduce((a, row) => a + rowHeight(row), 0) + W + 10)}px` : "";
+    const el = canvas.parentElement, W = canvas.clientWidth, space = layout() === "space", tall = data && (layout() === "radial" || (space && cardsOn)) && W < NARROW && document.fullscreenElement !== el;
+    const height = tall ? `${Math.ceil(narrowRows().reduce((a, row) => a + rowHeight(row), 0) + W * (space ? .84 : 1) + (space ? 44 : 10))}px` : "";
+    $("web-cards").hidden = !space || noRoom;
     if (el.style.height !== height) el.style.height = height;
   }
   function drawCards(ctx, color) {
@@ -130,6 +187,13 @@ export function createWeb({ onFocus, onOpen }) {
     const list = cols.filter((c) => c.card), tone = (c) => (!pick || pick.id === c.id || c.on?.some(Boolean) ? 1 : .4);
     for (const c of list) { // linha do cartão até o anel da camada
       const { x, y, w, h } = c.card, [cx, cy] = project(c.cx, c.cy), side = canvas.clientWidth >= NARROW;
+      if (layout() === "space") { // até a borda da placa, em cima ou embaixo
+        const low = c.card.low, first = low ? c.n - 1 - ((c.n - 1) % c.per) : 0, ends = [first, Math.min(first + c.per, c.n) - 1].map((i) => { const [px, py, s] = project(c.x[i], c.y[i], c.z[i]); return [px, py + (low ? 1 : -1) * (c.r * s * 1.15 + 5)]; });
+        const tx = (ends[0][0] + ends[1][0]) / 2, ty = (ends[0][1] + ends[1][1]) / 2, ax = Math.max(x + 14, Math.min(x + w - 14, tx)), ay = low ? y : y + h;
+        ctx.globalAlpha = tone(c) * (pick?.id === c.id ? 1 : .75); ctx.strokeStyle = ctx.fillStyle = pick?.id === c.id ? color.ink : color.line; ctx.lineWidth = pick?.id === c.id ? 1.8 : 1.2;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(tx, ty); ctx.stroke(); ctx.beginPath(); ctx.arc(tx, ty, 3.2, 0, 7); ctx.fill();
+        continue;
+      }
       const ax = side ? (x < cx ? x + w : x) : x + w / 2, ay = side ? y + h / 2 : y < cy ? y + h : y;
       const shared = cols.filter((o) => o.depth === c.depth).length > 1, mid = Math.floor(c.n / 2), d = Math.hypot(ax - cx, ay - cy) || 1, ring = c.ring * view.k;
       const [tx, ty] = shared ? project(c.x[mid], c.y[mid]) : [cx + ((ax - cx) / d) * ring, cy + ((ay - cy) / d) * ring];
@@ -176,7 +240,7 @@ export function createWeb({ onFocus, onOpen }) {
   function placeAll(W, H) {
     const depth = Math.max(...cols.map((c) => c.depth)) + 1, rows = Array.from({ length: depth }, () => []);
     cols.forEach((c) => rows[c.depth].push(c));
-    if (layout() === "space") return placeSpace(W, H, rows);
+    if (layout() === "space") { placeSpace(W, H, rows); return placeSpaceCards(W, H); }
     if (layout() === "radial") {
       const { cx, cy, R } = placeCards(W, H);
       rows.forEach((group, d) => {
@@ -391,7 +455,7 @@ export function createWeb({ onFocus, onOpen }) {
     if (moving) return;
     ctx.shadowColor = "#03050c"; ctx.shadowBlur = 6; ctx.textAlign = "center"; ctx.fillStyle = LIGHT.ink;
     const alpha = (c) => (!pick || pick.id === c.id || c.on?.some(Boolean) ? 1 : .35);
-    if (kind === "radial") drawCards(ctx, { ink: LIGHT.ink, soft: LIGHT.soft, line: "#8296b8", accent: "#7db4ff", edge: "#2b3854", card: "#0b1120" });
+    if (carded()) drawCards(ctx, { ink: LIGHT.ink, soft: LIGHT.soft, line: "#8296b8", accent: "#7db4ff", edge: "#2b3854", card: "#0b1120" });
     else names(ctx, cols.map((c) => {
       const [x, base] = project(c.cx, c.cy);
       const y = kind === "space" ? Math.min(...[0, Math.min(c.per, c.n) - 1].map((i) => { const flat = c.pics ? c.r : 0, [, py, s] = project(c.x[i], c.y[i] - flat, c.z[i] - flat); return py - (flat ? 0 : c.r * s) - 12; })) : base; // acima do canto mais alto da placa
@@ -709,7 +773,7 @@ export function createWeb({ onFocus, onOpen }) {
   const local = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left - view.x) / view.k, (e.clientY - r.top - view.y) / view.k]; };
   function hit(e) {
     if (!data || !cols[0]?.x) return null;
-    if (layout() === "radial") {
+    if (carded()) {
       const box = canvas.getBoundingClientRect(), mx = e.clientX - box.left, my = e.clientY - box.top;
       const c = cols.find(({ card: k }) => k && mx > k.x && mx < k.x + k.w && my > k.y && my < k.y + k.h);
       if (c) return { id: c.id, unit: null };
@@ -747,7 +811,7 @@ export function createWeb({ onFocus, onOpen }) {
     const c = byId.get(n.id);
     showTip(e, num(c.values?.[n.unit]), `${label(c)}, neurônio ${unitName(c, n.unit)}${isOff(c, n.unit) ? ", desligado pelo dropout" : ""}`);
   });
-  canvas.addEventListener("pointerup", (e) => { if (drag && !drag.moved) setFocus(hit(e)); drag = null; canvas.classList.remove("dragging"); });
+  canvas.addEventListener("pointerup", (e) => { if (drag && !drag.moved) setFocus(hit(e)); const turned = drag?.moved && !drag.pan && framed; drag = null; if (turned && carded()) travel(home(cam, true)); canvas.classList.remove("dragging"); });
   canvas.addEventListener("pointercancel", () => { drag = null; canvas.classList.remove("dragging"); });
   canvas.addEventListener("pointerleave", () => { hideTip(); aim(null); });
   function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
@@ -760,21 +824,16 @@ export function createWeb({ onFocus, onOpen }) {
   $("web-in").onclick = () => travel(zoom(1.4));
   $("web-out").onclick = () => travel(zoom(1 / 1.4));
   // Mostra a rede inteira. Redes muito fundas ficam menores.
-  function home(from = HOME) {
+  function home(from = HOME, settle = false) {
     framed = true;
     if (layout() === "space") {
-      const W = canvas.clientWidth, H = canvas.clientHeight, b = [Infinity, Infinity, -Infinity, -Infinity], v = { x: 0, y: 0, k: 1 };
-      for (const c of cols) for (let i = 0; i < c.n; i++) {
-        const [x, y, s] = project(c.x[i], c.y[i], c.z[i], { ...from }, v), r = c.r * s;
-        b[0] = Math.min(b[0], x - r); b[1] = Math.min(b[1], y - r); b[2] = Math.max(b[2], x + r); b[3] = Math.max(b[3], y + r);
-      }
-      const k = Math.min(1.6, (W - 90) / (b[2] - b[0]), (H - 120) / (b[3] - b[1]));
-      return { k, x: W / 2 - ((b[0] + b[2]) / 2) * k, y: H / 2 + 14 - ((b[1] + b[3]) / 2) * k };
+      return fitSpace(from, canvas.clientWidth, settle);
     }
     const W = canvas.clientWidth, H = canvas.clientHeight, depth = Math.max(0, ...cols.map((c) => c.depth)) + 1;
     const narrow = layout() === "columns" && W < 640, k = layout() === "columns" ? Math.min(1, (W - (narrow ? 22 : 0)) / (depth * Math.max(STEP, W / depth))) : 1;
     return { k, x: 0, y: narrow ? Math.max(H * (1 - k) - 8, 0) : (H * (1 - k)) / 2 }; // no celular, o espaço de cima fica para os nomes
   }
+  $("web-cards").onclick = () => { cardsOn = !cardsOn; $("web-cards").setAttribute("aria-pressed", cardsOn); size = ""; draw(); };
   $("web-fit").onclick = () => { if (layout() === "space") cam = { ...HOME }; travel(home()); };
   const stage = canvas.parentElement;
   $("web-full").hidden = !stage.requestFullscreen;

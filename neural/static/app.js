@@ -1,10 +1,11 @@
 import { bytes, h, histogram, int, lineChart, mapsView, ms, num, onTheme, paint, s } from "./charts.js";
+import { createWeb } from "./web.js";
 
 const $ = (id) => document.getElementById(id);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const st = {
   status: null, graphs: new Map(), frames: new Map(), metrics: new Map(),
-  mode: "train", live: true, frame: null, node: null, detail: null, picked: false,
+  mode: "train", live: true, view: "layers", frame: null, node: null, detail: null, picked: false,
 };
 
 // ================= comunicação =================
@@ -60,6 +61,8 @@ function later(key, fn) {
   queue.set(key, fn);
 }
 
+const web = createWeb();
+
 // ================= quadro atual =================
 const frames = () => [...st.frames.values()].filter((f) => f.mode === st.mode);
 
@@ -85,6 +88,7 @@ function setMode(mode) {
   if (last) show(last); else renderEmpty();
 }
 function renderEmpty() {
+  web.clear(st.mode === "train" ? "Aguardando o primeiro passo de treino." : "Nenhuma inferência ainda.");
   $("graph").replaceChildren(); $("graph").removeAttribute("style"); $("graph-info").textContent = "";
   $("pipeline").replaceChildren(); $("compare-rows").replaceChildren(); $("prediction").hidden = true;
   detailKey = "";
@@ -211,6 +215,7 @@ function select(id) {
 // ================= animação do fluxo =================
 let waveTimer = 0;
 function stopWave() {
+  web.pulse(null);
   cancelAnimationFrame(waveTimer);
   for (const e of document.querySelectorAll(".fwd, .bwd, .stage.on")) e.classList.remove("fwd", "bwd", "on", "back");
 }
@@ -232,6 +237,7 @@ function wave() {
         : stage === "backward" ? back[Math.floor(((t - .53) / .39) * back.length)] : null;
       if (stage + node !== shown) {
         shown = stage + node;
+        web.pulse(node, !forward);
         const cls = forward ? "fwd" : "bwd";
         for (const [id, c] of cards) { c.el.classList.toggle("fwd", forward && id === node); c.el.classList.toggle("bwd", !forward && id === node); }
         for (const e of edges) {
@@ -251,7 +257,7 @@ let loading = false, detailKey = "", parts = null;
 async function loadDetail() {
   if (loading || !st.frame) return;
   loading = true;
-  const { seq } = st.frame, node = st.node;
+  const { seq } = st.frame, node = st.view === "web" ? "@web" : st.node;
   try {
     if (st.detail?.seq !== seq || st.detail.node !== node) {
       const r = await fetch(`/api/detail?seq=${seq}&node=${encodeURIComponent(node)}`);
@@ -262,8 +268,13 @@ async function loadDetail() {
   loading = false;
   if (!st.frame) return;
   // Durante o carregamento o usuário pode ter mudado de camada ou de quadro.
-  if (st.frame.seq !== seq || st.node !== node) {
-    if (st.node === node && st.frames.has(seq) && st.frames.get(seq).graph === st.frame.graph && st.detail.data) renderDetail(st.frames.get(seq));
+  if (st.view === "web" && node === "@web") {
+    if (st.detail.error) web.clear(st.detail.error); else web.update(st.detail.data, st.graphs.get(st.frame.graph).id);
+    if (st.frame.seq !== seq) loadDetail();
+    return;
+  }
+  if (st.frame.seq !== seq || st.view === "web" || st.node !== node) {
+    if (st.view === "layers" && st.node === node && st.frames.has(seq) && st.frames.get(seq).graph === st.frame.graph && st.detail.data) renderDetail(st.frames.get(seq));
     return loadDetail();
   }
   renderDetail(st.frame);
@@ -459,7 +470,16 @@ $("pause").onclick = () => control({ paused: !st.status.paused });
 $("step").onclick = () => { if (st.mode === "train") st.live = true; control({ step: true }); };
 $("speed").onchange = (e) => control({ delay: +e.target.value });
 $("compare").onchange = renderCompare;
-onTheme(() => { if (st.frame) { renderGraph(); renderDetail(st.frame); } });
+onTheme(() => { web.draw(); if (st.frame && st.view === "layers" && st.detail?.data) { renderGraph(); renderDetail(st.frame); } });
 addEventListener("resize", () => { later("metrics", renderMetrics); });
+
+for (const b of document.querySelectorAll("[data-view]")) b.onclick = () => {
+  st.view = b.dataset.view;
+  for (const o of document.querySelectorAll("[data-view]")) o.setAttribute("aria-pressed", o === b);
+  document.querySelector(".graph-panel").hidden = $("detail").hidden = st.view === "web";
+  $("web").hidden = st.view !== "web";
+  if (st.view === "web") web.draw();
+  loadDetail();
+};
 
 fillCompare(); renderEmpty();

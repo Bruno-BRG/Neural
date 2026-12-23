@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 STATIC = Path(__file__).parent / "static"
 FILES = {"/": ("index.html", "text/html"),
          "/app.js": ("app.js", "text/javascript"),
+         "/web.js": ("web.js", "text/javascript"),
          "/charts.js": ("charts.js", "text/javascript"),
          "/style.css": ("style.css", "text/css")}
 LOCAL = {"127.0.0.1", "localhost", "::1"}

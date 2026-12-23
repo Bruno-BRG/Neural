@@ -65,6 +65,12 @@ function setLuts() {
 setLuts();
 export function onTheme(fn) { dark.addEventListener("change", () => { setLuts(); fn(); }); }
 
+// Cor de um valor entre -1 e 1.
+export function divColor(v) {
+  const i = Math.round((Math.max(-1, Math.min(1, v)) + 1) * 127.5) * 3;
+  return `rgb(${luts.div[i]},${luts.div[i + 1]},${luts.div[i + 2]})`;
+}
+
 const cache = new WeakMap();
 function pixels(m) {
   if (!cache.has(m)) cache.set(m, Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0)));

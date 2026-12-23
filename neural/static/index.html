@@ -17,6 +17,10 @@
     <button type="button" data-mode="train" aria-pressed="true">Treino</button>
     <button type="button" data-mode="infer" aria-pressed="false">Inferência</button>
   </div>
+  <div class="segmented" role="group" aria-label="Tipo de visão">
+    <button type="button" data-view="layers" aria-pressed="true">Camadas</button>
+    <button type="button" data-view="web" aria-pressed="false">Neurônios</button>
+  </div>
   <dl class="facts" id="facts"></dl>
   <div class="controls">
     <button type="button" id="pause" class="primary">Pausar</button>
@@ -39,6 +43,19 @@
     <div class="graph-scroll"><div id="graph"></div></div>
   </section>
   <section class="panel detail" id="detail" aria-label="Detalhes da camada"></section>
+  <section class="panel web-panel" id="web" aria-label="Teia de neurônios" hidden>
+    <div class="web-tools">
+      <label>Forma <select id="web-layout"><option value="columns">Colunas</option><option value="radial">Teia de aranha</option></select></label>
+      <label>Ligações mostram <select id="web-measure"><option value="s">Sinal (peso × entrada)</option><option value="w">Peso</option></select></label>
+      <label>Quantidade <input type="range" id="web-count" min="0" max="100" value="45"></label>
+      <label>Coluna <select id="web-column"></select></label>
+      <label>Neurônio <input type="number" id="web-unit" min="0" placeholder="todos"></label>
+      <span class="zoom"><button type="button" id="web-out" aria-label="Diminuir">−</button><button type="button" id="web-in" aria-label="Aumentar">+</button><button type="button" id="web-fit">Ajustar</button></span>
+    </div>
+    <canvas id="web-canvas" aria-label="Teia de neurônios. Use os campos Coluna e Neurônio para escolher pelo teclado."></canvas>
+    <p class="muted" id="web-note"></p>
+    <div id="web-focus"></div>
+  </section>
   <aside>
     <section class="panel" id="playground" hidden>
       <div class="panel-head"><h2>Testar o modelo</h2></div>

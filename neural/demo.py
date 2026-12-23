@@ -54,7 +54,21 @@ class PatchTransformer(nn.Module):
         return self.head(x.mean(1))
 
 
+class RowReader(nn.Module):
+    """LSTM que lê a imagem linha por linha, como uma sequência de 28 itens."""
+
+    def __init__(self):
+        super().__init__()
+        self.lstm = nn.LSTM(28, 48, batch_first=True)
+        self.head = nn.Linear(48, 10)
+
+    def forward(self, x):
+        return self.head(self.lstm(x.squeeze(1))[0][:, -1])
+
+
 def build(name):
+    if name == "lstm":
+        return RowReader()
     if name == "mlp":
         return nn.Sequential(nn.Flatten(), nn.Linear(784, 128), nn.ReLU(),
                              nn.Linear(128, 64), nn.ReLU(), nn.Linear(64, 10))
@@ -124,7 +138,7 @@ def center(x):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--model", choices=["cnn", "mlp", "resnet", "transformer"], default="cnn")
+    ap.add_argument("--model", choices=["cnn", "mlp", "resnet", "transformer", "lstm"], default="cnn")
     ap.add_argument("--data", choices=["mnist", "digits"], default="mnist")
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--batch", type=int, default=64)

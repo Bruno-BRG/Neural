@@ -3,6 +3,7 @@
 import math
 import random
 import time
+import warnings
 import webbrowser
 from collections import deque
 
@@ -13,6 +14,7 @@ from . import summary
 from .server import Server
 from .store import Store
 from .tracer import PASSTHROUGH, OpMode, Tags, tensors
+from .web import WebBuilder
 
 VANISHING, EXPLODING = 1e-7, 1e2
 SATURATING = {"Sigmoid": (0.0, 1.0), "Tanh": (-1.0, 1.0)}
@@ -49,6 +51,7 @@ class _Pass:
         self.t_start = self.t_forward = self.t_backward = None
         self.backward_overhead = 0.0
         self.phases = {}
+        self.web = WebBuilder()
 
 
 class TorchWatcher:
@@ -156,9 +159,11 @@ class TorchWatcher:
         add = self._handles.append
         add(self.model.register_forward_pre_hook(self._root_pre, with_kwargs=True))
         for name, module in self.model.named_modules():
+            if "parametrizations" in name.split("."):
+                continue
             if self._is_leaf(module):
                 add(module.register_forward_pre_hook(self._leaf_pre, with_kwargs=True))
-                add(module.register_forward_hook(self._leaf_post))
+                add(module.register_forward_hook(self._leaf_post, with_kwargs=True))
             elif module is not self.model:
                 add(module.register_forward_pre_hook(self._scope_pre))
                 add(module.register_forward_hook(self._scope_post))
@@ -167,9 +172,16 @@ class TorchWatcher:
             add(self.optimizer.register_step_pre_hook(self._step_pre))
             add(self.optimizer.register_step_post_hook(self._step_post))
 
-    @staticmethod
-    def _is_leaf(module):
-        return not any(module.children()) or isinstance(module, nn.MultiheadAttention)
+    def _is_leaf(self, module):
+        # weight_norm e similares guardam os cálculos em um submódulo "parametrizations".
+        children = [n for n, _ in module.named_children() if n != "parametrizations"]
+        if children:
+            return isinstance(module, nn.MultiheadAttention)
+        if type(module).__module__.startswith("torch.") or type(module).__name__ == "Conv1D":
+            return True
+        # Camada própria com matriz de pesos: mostra as operações de dentro dela.
+        return module is not self.model and all(
+            p.dim() < 2 for p in module.parameters(recurse=False))
 
     def _sync(self):
         """GPUs executam em segundo plano. Sem esta espera, os tempos seriam falsos."""
@@ -231,6 +243,7 @@ class TorchWatcher:
             sources = rec.tags.sources(output)
             self._node(rec, "output", "Saída", "output", sources, out)
             rec.output = self._prediction(out)
+            rec.details["@web"] = {**rec.web.payload(), "labels": self.labels} if rec.web else None
             rec.t_forward = time.perf_counter()
             if rec.mode == "infer":
                 self._publish(rec)
@@ -259,7 +272,7 @@ class TorchWatcher:
         self._sync()
         rec.t_leaf = time.perf_counter()
 
-    def _leaf_post(self, module, args, output):
+    def _leaf_post(self, module, args, kwargs, output):
         rec = self._pass
         if not rec:
             return
@@ -276,7 +289,7 @@ class TorchWatcher:
         self._busy = True
         try:
             self._node(rec, nid, type(module).__name__, "module", rec.inputs, out,
-                       ms=(now - rec.t_leaf) * 1e3, module=module)
+                       ms=(now - rec.t_leaf) * 1e3, module=module, args=args, kwargs=kwargs)
             if (isinstance(module, nn.MultiheadAttention) and len(output) > 1
                     and output[1] is not None):
                 rec.details[nid]["attention"] = summary.attention_maps(output[1])
@@ -302,7 +315,8 @@ class TorchWatcher:
                 nid = self._unique(rec, scope + name)
                 params = [self._param_names[id(t)] for t in tensors((args, kwargs))
                           if id(t) in self._param_names]
-                self._node(rec, nid, name, "op", sources, outs[0], params=params)
+                self._node(rec, nid, name, "op", sources, outs[0], params=params,
+                           args=args, kwargs=kwargs)
             for t in outs:
                 rec.tags.set(t, nid)
         finally:
@@ -315,7 +329,8 @@ class TorchWatcher:
         return name if n == 1 else f"{name}#{n}"
 
     @torch.no_grad()
-    def _node(self, rec, nid, kind_name, kind, inputs, t, ms=None, module=None, params=()):
+    def _node(self, rec, nid, kind_name, kind, inputs, t, ms=None, module=None, params=(),
+              args=(), kwargs=None):
         own = []
         if module is not None:
             prefix = self._names[module]
@@ -329,6 +344,8 @@ class TorchWatcher:
                          "thumb": summary.thumbnail(t)}
         rec.details[nid] = {"act": {"maps": summary.output_maps(t),
                                     "hist": summary.histogram(t)}}
+        self._add_to_web(rec, nid, kind_name, inputs, t, module, args, kwargs,
+                         self._param_names)
         alerts = rec.data[nid]["alerts"]
         if s["bad"]:
             alerts.append(["critical", f"{s['bad']} valores NaN ou infinitos na saída"])
@@ -346,6 +363,16 @@ class TorchWatcher:
             t.register_hook(lambda g: self._on_grad(rec, nid, g))
         elif rec.mode == "train" and t.requires_grad:
             t.register_hook(lambda g: self._mark_backward(rec))
+
+    @staticmethod
+    def _add_to_web(rec, *node):
+        if rec.web is None:
+            return
+        try:
+            rec.web.add(*node)
+        except Exception as e:  # um modelo incomum não pode parar o treino por causa da teia
+            rec.web = None
+            warnings.warn(f"Neural: a teia não está disponível para este modelo ({e!r})")
 
     def _mark_backward(self, rec):
         if rec.open and rec.t_backward is None:

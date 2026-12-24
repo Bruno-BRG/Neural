@@ -66,9 +66,39 @@ O treino roda no Colab e a tela aparece no seu site Neural, no computador ou no 
 w = neural.watch(model, optimizer, connect="https://seu-site.com", key="nk_...")
 ```
 
-O painel do site cria a chave, mostra a linha do `pip install` e entrega um notebook pronto com a EEGNet.
+O painel do site cria a chave, mostra a linha do `pip install` e entrega dois notebooks prontos com a EEGNet: um para
+controlar o treino pelo site e outro só para acompanhar.
 O treino só faz pedidos de saída e nunca espera a rede. Se a conexão cair, ele continua e envia as
 métricas depois. O mesmo vale para o Kaggle ou qualquer computador com internet.
+
+### Centro de controle
+
+Com `neural.studio`, você inicia, para e refaz o treino pela tela, com outros parâmetros:
+
+```python
+def treinar(p, watch):              # roda do zero a cada pedido
+    model = Rede(p.camada).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=p.lr)
+    w = watch(model, optimizer)
+    for epoch in w.epochs(p.epocas):          # mostra a época e o tempo que falta
+        for x, y in w.batches(loader):        # mostra o lote
+            ...
+            w.log(loss=loss)
+        for x, y in w.batches(teste, "test"):
+            ...
+
+neural.studio(treinar, {
+    "epocas": neural.param(10, 1, 200, label="Épocas"),
+    "camada": neural.param(64, 8, 512),
+    "lr": neural.param(1e-3, 1e-6, 0.1, live=True),   # muda durante o treino
+}, goal="acerto_teste")
+```
+
+Aceita números, `True`/`False` e listas (`choices=[...]`). O parâmetro `live` chamado `lr` vai direto para o
+otimizador. Os outros valores `live` são lidos de `p` a cada uso. A tela guarda o resultado de cada treino e
+compara a curva atual com a do treino anterior. Com `connect` e `key`, tudo funciona pelo site.
+
+`w.epochs` e `w.batches` também funcionam com `neural.watch`. No Keras, `model.fit` já informa a época e o lote.
 
 ### Inferência
 
@@ -96,6 +126,8 @@ sem gradiente. Ele não altera o treino.
 
 ## O que a interface mostra
 
+- **Onde o treino está:** treino, época, lote e tempo que falta.
+- **Centro de controle:** parâmetros, início, parada e histórico dos treinos (`neural.studio`).
 - **Etapas:** tempo de dados, forward, loss, backward e otimizador.
 - **Modelo:** o grafo real da execução. Inclui operações soltas, como `x + y`.
 - **Camada:** ativação, gradiente, pesos, atenção, histogramas e estatísticas.

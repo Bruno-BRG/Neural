@@ -39,6 +39,11 @@
     <div class="graph-scroll"><div id="graph"></div></div>
   </section>
   <div class="center">
+    <section class="panel journey" id="journey" aria-label="Onde o treino está">
+      <ol id="journey-steps"></ol>
+      <div class="journey-now"><b id="journey-text"></b><span class="muted" id="journey-more"></span></div>
+      <progress id="journey-bar" max="1" value="0" aria-label="Avanço do treino"></progress>
+    </section>
     <div class="pipeline" id="pipeline" role="group" aria-label="Etapas do passo. Escolha uma etapa para repetir a animação dela."></div>
     <p id="note" class="muted" hidden></p>
     <section class="panel web-panel" id="web" aria-label="Teia de neurônios">
@@ -69,6 +74,16 @@
     <section class="panel detail" id="detail" aria-label="Detalhes da camada" hidden></section>
   </div>
   <aside>
+    <section class="panel" id="studio" aria-label="Centro de controle" hidden>
+      <div class="panel-head"><h2>Centro de controle</h2><span class="muted" id="studio-state" role="status"></span></div>
+      <form id="knobs">
+        <div class="knobs" id="knob-list"></div>
+        <p class="muted" id="knob-note"></p>
+        <p class="error" id="studio-error" role="alert" hidden></p>
+        <div class="row"><button type="button" id="halt">Parar</button><button id="start" class="primary">Iniciar treino</button></div>
+      </form>
+      <div id="rounds"></div>
+    </section>
     <section class="panel" id="neuron" aria-label="Seleção na teia" hidden></section>
     <section class="panel" id="playground" hidden>
       <div class="panel-head"><h2>Teste o modelo</h2></div>

@@ -16,7 +16,12 @@ const MORPH = 950, FADE = 240, GROW = 520, RIPPLE = 750; // ms
 const HOME = { yaw: .62, pitch: .26 }; // câmera da vista 3D
 const LIGHT = { ink: "#eef3fb", soft: "#94a3bb" }; // textos sobre o palco escuro
 const COLORS = { blue: [.2, .55, 1], orange: [1, .42, .07] };
-const fixed = new URLSearchParams(location.search).get("q") === "max"; // ?q=max: nunca reduz a resolução
+const fixed = new URLSearchParams(location.search).get("q") === "max"; // ?q=max: sempre na resolução máxima
+// Resolução do desenho, em pixels por ponto da tela. Começa na nitidez natural da tela.
+function resolution() {
+  const dpr = Math.min(2, devicePixelRatio || 1), steps = [...new Set([Math.max(1, dpr * .8), dpr, Math.max(dpr, 1.5), 2])].sort((a, b) => a - b);
+  return { dpr, steps, start: steps.indexOf(dpr) };
+}
 
 // Com WebGL2, scene.js desenha a rede e o canvas de cima mostra só textos e anéis.
 // Sem WebGL2, três camadas 2D: linhas, fluxo animado e neurônios.
@@ -24,12 +29,15 @@ export function createWeb({ onFocus, onOpen }) {
   const canvas = $("web-canvas"), nodesCtx = canvas.getContext("2d");
   const linksCtx = $("web-links").getContext("2d"), fxCtx = $("web-fx").getContext("2d");
   let data = null, graph = "", message = "", cols = [], byId = new Map(), nodeCol = new Map();
-  let view = { x: 0, y: 0, k: 1 }, focus = null, hover = null, queued = 0, size = "";
+  let view = { x: 0, y: 0, k: 1 }, focus = null, hover = null, queued = 0, asked = false, size = "";
   let tokens = {}, morphStart = -1e9, valueStart = -1e9, visible = true, glide = null;
 
-  let cam = { yaw: 0, pitch: 0 }, camFrom = cam, camTo = cam, turn = 0, turnFrom = 0, sway = 0, wave = null, lastPick = "", growStart = -1e9;
+  let cam = { yaw: 0, pitch: 0 }, camFrom = cam, camTo = cam, turn = 0, turnFrom = 0, wave = null, lastPick = "", growStart = -1e9;
   let framed = true; // a câmera mantém a rede inteira no quadro até a pessoa mover ou aproximar
-  let drag = null, quality = 1, slow = 0, lastFrame = 0, ripples = [], floor = null;
+  let drag = null, lastFrame = 0, ripples = [], floor = null;
+  let sharp = resolution(), level = sharp.start, times = [], top = Infinity, retry = 0, patience = 15000; // nitidez automática
+  let version = 0, painted = ""; // textos já desenhados
+  document.fonts?.ready.then(() => { painted = ""; draw(1); });
   let scene = createScene($("web-gl"), () => { scene = null; plain(); size = ""; draw(); });
   function plain() { // sem WebGL2 não há vista 3D
     $("web").classList.remove("gl");
@@ -47,14 +55,14 @@ export function createWeb({ onFocus, onOpen }) {
   }
   const unitName = (c, i) => c.tags?.[i] ?? int(c.index ? c.index[i] : i);
   const label = (c) => (c.type === "Entrada" || c.id === c.type ? c.type : c.id.startsWith(`${c.type}#`) ? c.id : `${c.type} ${c.id}`);
-  const isOff = (c, i) => c.steps.some((t) => t.off?.[i] > .999); // o dropout zerou o neurônio inteiro
+  const isOff = (c, i) => c.off?.has(i) ?? false; // o dropout zerou o neurônio inteiro
   const plainName = (t) => t.replace(/alization$/, "").replace(/(Pool)(ing)?\dd$/i, "$1").replace(/_?\dd$/, "").replace(/^relu$/, "ReLU").replace(/^gelu$/, "GELU").replace(/^./, (x) => x.toUpperCase());
 
   // ---------- câmera ----------
   const dist = () => Math.max(1300, (floor?.span ?? 0) * 1.5);
   // Um ponto da rede na tela: x, y, escala e distância. Igual à função project de scene.js.
   function project(x, y, z = 0, c = cam, v = view) {
-    const W = canvas.clientWidth / 2, H = canvas.clientHeight / 2, yaw = c.yaw + (c === cam ? sway * turn : 0), D = dist();
+    const W = canvas.clientWidth / 2, H = canvas.clientHeight / 2, yaw = c.yaw, D = dist();
     x -= W; y -= H;
     const x1 = x * Math.cos(yaw) + z * Math.sin(yaw), z1 = -x * Math.sin(yaw) + z * Math.cos(yaw);
     const y2 = y * Math.cos(c.pitch) + z1 * Math.sin(c.pitch), z2 = -y * Math.sin(c.pitch) + z1 * Math.cos(c.pitch), s = D / Math.max(D * .16, D - z2);
@@ -114,8 +122,8 @@ export function createWeb({ onFocus, onOpen }) {
     // Uma camada em cima e a seguinte embaixo, para as linhas ficarem curtas.
     const list = byDepth(), rows = [list.filter((_, i) => i % 2 === 0), list.filter((_, i) => i % 2)], most = rows[0].length;
     const w = Math.min(CARD, (W - 12) / most - 8), tallest = (row, l) => Math.max(0, ...row.map((c) => cardHeight(c, l)));
-    const level = [3, 2, 1].find((l) => tallest(rows[0], l) + tallest(rows[1], l) <= H * .54);
-    if (w < 146 || !level) { noRoom = true; $("web-cards").hidden = true; return; } // rede funda demais para cartões: ficam só os nomes
+    const level = [3, 2, 1, 0].find((l) => tallest(rows[0], l) + tallest(rows[1], l) <= H * (H < 460 ? .36 : .54)); // tela baixa: cartões menores, rede maior
+    if (w < 146 || level == null) { noRoom = true; $("web-cards").hidden = true; return; } // rede funda demais para cartões: ficam só os nomes
     const at = (c) => project(c.cx, H / 2, 0, HOME, { x: 0, y: 0, k: 1 })[0], x0 = at(list[0]), x1 = at(list.at(-1)), wide = Math.min(W - 150, (x1 - x0) || 1);
     rows.forEach((row, low) => {
       const xs = row.map((c) => W / 2 + ((at(c) - (x0 + x1) / 2) / ((x1 - x0) || 1)) * wide - w / 2);
@@ -283,9 +291,10 @@ export function createWeb({ onFocus, onOpen }) {
   // ---------- desenho ----------
   // 1: só os neurônios. 2: neurônios e linhas.
   function draw(level = 2) {
-    if (!queued) requestAnimationFrame(() => { const l = queued; queued = 0; if (visible) render(l); });
     queued = Math.max(queued, level);
+    if (!asked) { asked = true; requestAnimationFrame(() => { asked = false; paintNow(); }); }
   }
+  function paintNow() { const l = queued; queued = 0; if (l && visible) render(l); }
   const lit = () => hover ?? focus;
   function prepare(ctx) {
     const el = ctx.canvas, W = canvas.clientWidth, H = canvas.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
@@ -372,8 +381,13 @@ export function createWeb({ onFocus, onOpen }) {
     const fade = reduced.matches ? 1 : Math.min(1, (now - valueStart) / FADE);
     if (scene) {
       if (level === 2) sync(now);
-      prepare(nodesCtx); nodesCtx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
-      paintScene(W, H, now, ease(fade)); overlay(now, moving && m < 1);
+      paintScene(W, H, now, ease(fade));
+      const text = [W, H, devicePixelRatio, view.x, view.y, view.k, cam.yaw, cam.pitch, turn, version, lastPick, moving && m < 1].join();
+      if (text !== painted || ripples.length) { // com a câmera parada, os textos já estão prontos
+        painted = ripples.length ? "" : text;
+        prepare(nodesCtx); nodesCtx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+        overlay(now, moving && m < 1);
+      }
       if (glide || (moving && m < 1)) draw(2); else if (fade < 1 || now - growStart < GROW || ripples.length) draw(1);
       return;
     }
@@ -383,7 +397,7 @@ export function createWeb({ onFocus, onOpen }) {
   }
 
   // ---------- vista com WebGL2 ----------
-  function sync(now) { // envia posições, valores e ligações para a placa de vídeo
+  function sync(now) { version++; // envia posições, valores e ligações para a placa de vídeo
     const pick = lit(), key = pick ? `${pick.id},${pick.unit}` : "", changed = key !== lastPick;
     if (changed) { lastPick = key; if (!reduced.matches) growStart = now; }
     for (const c of cols) {
@@ -423,9 +437,7 @@ export function createWeb({ onFocus, onOpen }) {
   function paintScene(W, H, now, k) {
     const live = !!wave, last = Math.max(0, ...cols.map((c) => c.depth)), dt = now - lastFrame;
     lastFrame = now;
-    // Em máquinas lentas, menos pontos por quadro em vez de travar.
-    if (live && !fixed && dt < 400) { slow = slow * .94 + dt * .06; if (slow > 42 && quality > .4) { quality *= .8; slow = 20; } }
-    if (live && !drag) sway += (Math.sin(now / 5200) * .13 * turn - sway) * .03;
+    if (live && !fixed) adapt(dt, now);
     for (const c of cols) c.far = c.x ? project(c.x[0], c.y[0], 0)[3] - c.depth * .001 : 0;
     const back = wave?.stage === "backward", moving = back || wave?.stage === "forward", beat = wave ? Math.sin(Math.PI * wave.v) : 0, stage = wave?.stage;
     const color = back || stage === "loss" ? COLORS.orange : COLORS.blue;
@@ -435,10 +447,20 @@ export function createWeb({ onFocus, onOpen }) {
       return (stage === "data" && !c.depth) || (stage === "loss" && c.depth === last) || (stage === "optimizer" && c.depth) ? beat : 0;
     };
     const x0 = cols.find((c) => !c.depth)?.cx ?? 0, x1 = cols.find((c) => c.depth === last)?.cx ?? 0;
-    scene.draw({ W, H, scale: Math.min(2, devicePixelRatio || 1) * quality, view, cam: { yaw: cam.yaw + sway * turn, pitch: cam.pitch }, dist: dist(), time: reduced.matches ? 0 : (now / 1000) % 2000,
+    scene.draw({ W, H, scale: fixed ? 2 : sharp.steps[level], view, cam: { yaw: cam.yaw, pitch: cam.pitch }, dist: dist(), time: reduced.matches ? 0 : (now / 1000) % 2000,
       cols: data ? cols : [], k, sel: reduced.matches ? 1 : Math.min(1, (now - growStart) / 220), turn: (turn * Math.PI) / 2, grow: reduced.matches ? 2 : ease(Math.min(1, (now - growStart) / GROW)) * 1.13,
       wave: { pos: wave?.pos, dir: moving ? (back ? -1 : 1) : 0, color, ambient: live ? 1 : 0, pulse: stage === "loss" || stage === "optimizer" ? beat : 0, flash },
       floor: floor && turn > .02 && data ? { x: floor.x, y: floor.y, w: floor.span * .5 + W * .75, d: H * 1.5, alpha: turn, sweep: moving ? mix(x0, x1, wave.pos / Math.max(1, last)) : null } : null });
+  }
+  // Mais pontos quando sobra tempo; menos só quando a lentidão continua. Uma travada isolada não conta.
+  function adapt(dt, now) {
+    if (dt > 250 || document.hidden) { times = []; return; } // a aba estava parada
+    if (sharp.dpr !== Math.min(2, devicePixelRatio || 1)) { sharp = resolution(); level = sharp.start; top = Infinity; times = []; }
+    if (times.push(dt) < 90) return;
+    const sorted = times.sort((a, b) => a - b), typical = sorted[45], tail = sorted[72];
+    times = [];
+    if (typical > 24 && level > 0) { top = --level; retry = now + patience; patience = Math.min(patience * 2, 240000); }
+    else if (tail < 19 && level < sharp.steps.length - 1 && (level < top || now > retry)) level++;
   }
   function overlay(now, moving) { // textos e anéis, por cima da luz
     const ctx = nodesCtx, font = "'Hanken Grotesk', sans-serif", kind = layout(), pick = lit();
@@ -453,7 +475,7 @@ export function createWeb({ onFocus, onOpen }) {
     for (const r of ripples) for (const lag of [0, .22]) { const t = (now - r.start) / RIPPLE - lag; if (t > 0) ring(byId.get(r.id), r.unit, 4 + ease(Math.min(1, t)) * 90, (1 - Math.min(1, t)) * .7, 2); }
     crosses(ctx, LIGHT.ink);
     if (moving) return;
-    ctx.shadowColor = "#03050c"; ctx.shadowBlur = 6; ctx.textAlign = "center"; ctx.fillStyle = LIGHT.ink;
+    ctx.textAlign = "center"; ctx.fillStyle = LIGHT.ink;
     const alpha = (c) => (!pick || pick.id === c.id || c.on?.some(Boolean) ? 1 : .35);
     if (carded()) drawCards(ctx, { ink: LIGHT.ink, soft: LIGHT.soft, line: "#8296b8", accent: "#7db4ff", edge: "#2b3854", card: "#0b1120" });
     else names(ctx, cols.map((c) => {
@@ -497,8 +519,7 @@ export function createWeb({ onFocus, onOpen }) {
   // Um × em cada neurônio que o dropout desligou neste passo.
   function crosses(ctx, color) {
     ctx.strokeStyle = color; ctx.lineCap = "round";
-    for (const c of cols) for (let i = 0; i < c.n; i++) {
-      if (!isOff(c, i)) continue;
+    for (const c of cols) for (const i of c.off ?? []) {
       const [x, y, s] = project(c.x[i], c.y[i], c.z[i]), r = c.r * s * .5;
       if (r < 1.2) continue;
       ctx.globalAlpha = c.on?.[i] === 0 ? .15 : .85; ctx.lineWidth = Math.min(2, r * .4);
@@ -612,6 +633,11 @@ export function createWeb({ onFocus, onOpen }) {
     $("web-note").textContent = parts.join(" ");
   }
 
+  // Sem WebGL2, cada mapa vira um canvas pequeno, feito só quando aparece.
+  function picture(c, i) {
+    if (c.pics === true) c.pics = [];
+    return c.pics[i] ??= (() => { const k = document.createElement("canvas"); c.drawn ??= c.wave ? waveImages(c.wave) : c.leads ? tracingImage(c.rows) : c.images; paint(k, c.drawn, i); return k; })();
+  }
   function renderNodes(k, moving) {
     const ctx = nodesCtx, pick = lit(), font = "'Hanken Grotesk', sans-serif", { ink, surface, axis } = tokens;
     prepare(ctx);
@@ -626,7 +652,7 @@ export function createWeb({ onFocus, onOpen }) {
         ctx.globalAlpha = on ? 1 : .16;
         if (c.pics && c.r > 5) {
           ctx.save(); ctx.clip(); ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(c.pics[i], c.x[i] - c.r, c.y[i] - c.r, c.r * 2, c.r * 2); ctx.restore();
+          ctx.drawImage(picture(c, i), c.x[i] - c.r, c.y[i] - c.r, c.r * 2, c.r * 2); ctx.restore();
         } else { ctx.fillStyle = v == null ? surface : divColor(v); ctx.fill(); }
         if (c.r > 2.5 || chosen) { ctx.strokeStyle = chosen ? ink : axis; ctx.lineWidth = chosen ? 2.4 : .7; ctx.stroke(); }
         if (c.names && layout() === "radial" && !moving && c.names[i].length < 4) { // do lado de dentro do anel
@@ -663,7 +689,7 @@ export function createWeb({ onFocus, onOpen }) {
       if (!stage || !visible || !data || !cols[0]?.x) { const was = wave; wave = null; if (was) draw(1); return null; }
       const last = Math.max(...cols.map((c) => c.depth)), back = stage === "backward", at = Math.min(last + .7, v * (last + .7));
       wave = { stage, v, pos: back ? last - at : at };
-      draw(1);
+      queued = Math.max(queued, 1); paintNow(); // já estamos dentro de um quadro: outro pedido desenharia só metade deles
       return stage === "forward" || back ? card(back ? Math.max(0, wave.pos) : Math.min(last, at), back, ids) : null;
     }
     if (!visible || !data || !cols[0]?.x || !tokens.blue) return null;
@@ -910,15 +936,16 @@ export function createWeb({ onFocus, onOpen }) {
         if (labels && c.nodes.includes("output") && c.n === labels.length) c.names = labels;
         if (labels?.length === 2 && c.nodes.includes("output") && c.n === 1 && prediction) c.names = [prediction[0][0]]; // saída binária
         if (d.inputs && c.type === "Entrada" && c.n === d.inputs.length) c.tags = d.inputs;
-        if (c.rows && d.inputs?.length === c.rows.n) { c.images = tracingImage(c.rows); c.leads = d.inputs; }
-        if (c.wave) c.images = waveImages(c.wave);
-        if (c.images) c.pics = Array.from({ length: c.n }, (_, i) => { const k = document.createElement("canvas"); paint(k, c.images, i); return k; });
+        if (c.rows && d.inputs?.length === c.rows.n) c.leads = d.inputs;
+        if (c.wave || c.leads) c.images ??= true; // a onda ocupa uma placa, como um mapa
+        if (c.images) c.pics = true;
+        c.off = new Set(Array.from({ length: c.n }, (_, i) => i).filter((i) => c.steps.some((t) => t.off?.[i] > .999)));
         const o = old.get(c.id); // a posição só muda quando o grafo muda
         if (o && gid === graph) for (const k of ["x", "y", "z", "r", "cx", "cy", "ring", "wide", "per", "morph", "on", "was", "lift", "card"]) c[k] = o[k];
         c.level = c.values?.map((v) => (v ?? 0) / c.max);
         c.before = o?.level?.length === c.n ? o.level : null;
       }
-      $("web-off").hidden = !cols.some((c) => Array.from({ length: c.n }, (_, i) => i).some((i) => isOff(c, i)));
+      $("web-off").hidden = !cols.some((c) => c.off.size);
       valueStart = performance.now();
       for (const l of d.links) if (l.w) l.max = Object.fromEntries(["w", "s"].map((k) => [k, l[k].reduce((a, v) => Math.max(a, Math.abs(v)), 0)]));
       if (gid !== graph) {

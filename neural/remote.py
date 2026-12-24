@@ -97,7 +97,8 @@ class Remote:
         store = self.store
         with store.cond:
             status = {k: getattr(store, k) for k in (
-                "title", "state", "error", "step", "rate", "playground", "note", "paused", "delay")}
+                "title", "state", "error", "step", "rate", "playground", "note", "paused", "delay",
+                "progress", "knobs", "params", "goal", "round", "rounds")}
             status["rev"] = self._rev
             graphs = {g: v for g, v in store.graphs.items() if g not in self._graphs}
             metrics, metric = [], store._metric_seq
@@ -174,7 +175,8 @@ class Remote:
         while not self.stopping:
             time.sleep(0.05)
             now = time.monotonic()
-            urgent = self._wanted or any(r.done.is_set() for r in list(self._pending.values()))
+            urgent = (self._wanted or self._status and self._status["rev"] != self._rev
+                      or any(r.done.is_set() for r in list(self._pending.values())))
             if now - last < (wait or (0.05 if urgent else EVERY)):
                 continue
             try:
@@ -209,7 +211,10 @@ class Remote:
         store = self.store
         if "control" in command:
             with store.cond:
-                store.control(command["control"])
+                try:
+                    store.control(command["control"])
+                except ValueError as e:  # o site e este programa usam versões diferentes
+                    print(f"Neural: comando recusado: {e}", flush=True)
                 self._rev = command["id"]
         elif "infer" in command and store.playground is not None:
             req = Request(command["infer"])

@@ -20,6 +20,19 @@ VANISHING, EXPLODING = 1e-7, 1e2
 SATURATING = {"sigmoid": (0.0, 1.0), "tanh": (-1.0, 1.0)}
 
 
+class Stopped(BaseException):
+    """A tela pediu para parar. Como KeyboardInterrupt, passa por um `except Exception`."""
+
+
+def open_server(store, host, port, connect, key):
+    if connect:
+        return Remote(store, connect, key)
+    try:
+        return Server(store, host, port)
+    except OSError:
+        return Server(store, host, 0)  # porta ocupada
+
+
 class Tags:
     """Liga cada tensor ao nó que o criou, sem prender o tensor na memória."""
 
@@ -67,11 +80,12 @@ class Watcher:
 
     def __init__(self, model, optimizer=None, *, title=None, labels=None, inputs=None,
                  host="127.0.0.1", port=8765, open_browser=True, max_fps=8,
-                 max_frames=300, max_bytes=256 * 2**20, connect=None, key=None):
+                 max_frames=300, max_bytes=256 * 2**20, connect=None, key=None, shared=None):
         self.model, self.optimizer = model, optimizer
         self.labels = [str(x) for x in labels] if labels is not None else None
         self.inputs = [str(x) for x in inputs] if inputs is not None else None
-        self.store = Store(title or type(model).__name__, max_frames, max_bytes)
+        self._shared = shared is not None  # shared: (store, server) de neural.studio
+        self.store = shared[0] if shared else Store(title or type(model).__name__, max_frames, max_bytes)
         self.store.note = self.note
         self._interval = 1 / max_fps
         self._last_capture = {"train": -math.inf, "infer": -math.inf}
@@ -88,20 +102,20 @@ class Watcher:
         self._last_rate = 0.0
         self._last_seq = None
         self._play = None
-        if connect:
-            self.server, open_browser = Remote(self.store, connect, key), False
-        else:
-            try:
-                self.server = Server(self.store, host, port)
-            except OSError:
-                self.server = Server(self.store, host, 0)  # porta ocupada
+        self._clock = None      # começo da primeira época
+        self._waited = 0.0      # tempo em pausa, fora da estimativa
+        self._last_notice = 0.0
+        self.server = shared[1] if shared else open_server(self.store, host, port, connect, key)
         try:
             self._install()
         except BaseException:
-            self.server.stop()
+            if not shared:
+                self.server.stop()
             raise
+        if shared:
+            return
         print(f"Neural: {self.server.url}", flush=True)
-        if open_browser:
+        if open_browser and not connect:
             webbrowser.open(self.server.url)
 
     # ================= cada framework =================
@@ -135,6 +149,9 @@ class Watcher:
     def _learning_rate(self):
         raise NotImplementedError
 
+    def _set_learning_rate(self, value):
+        raise NotImplementedError
+
     def _drawing(self, pixels, shape, preprocess):
         """Entrada do modelo, sem o lote, a partir de pixels [altura, largura]."""
         raise NotImplementedError
@@ -165,6 +182,40 @@ class Watcher:
         # Antes do otimizador, a métrica pertence ao passo que vai terminar.
         self.store.add_metrics(self.store.step + self._forwarded, clean)
 
+    def epochs(self, count):
+        """Use no lugar de `range`: vai de 1 a `count` e mostra a época na interface."""
+        self._clock, self._waited = time.monotonic(), 0.0
+        for epoch in range(1, count + 1):
+            self._advance(phase="train", epoch=epoch, epochs=count, batch=0, batches=None)
+            yield epoch
+
+    def batches(self, data, phase="train"):
+        """Percorre os lotes e mostra o avanço. `phase`: "train" ou "test"."""
+        if phase not in ("train", "test"):
+            raise ValueError('phase: use "train" ou "test".')
+        total = len(data) if hasattr(data, "__len__") else None
+        self._advance(phase=phase, batch=0, batches=total)
+        for i, item in enumerate(data, 1):
+            self._advance(batch=i)
+            yield item
+
+    def _advance(self, **values):
+        if self.store.halt:
+            raise Stopped
+        p = {**(self.store.progress or {}), **values}
+        p["eta"], now = None, time.monotonic()
+        if p.get("epochs") and self._clock is not None:
+            part = p["batch"] / p["batches"] if p.get("batches") else 0
+            done = (p["epoch"] - 1 + (1 if p["phase"] == "test" else part)) / p["epochs"]
+            spent = now - self._clock - self._waited
+            if done > 0 and spent > 2:
+                p["eta"] = round(spent * (1 - done) / done)
+        with self.store.cond:
+            self.store.progress = p
+            if "phase" in values or now - self._last_notice > 0.1:
+                self._last_notice = now
+                self.store.cond.notify_all()
+
     def playground(self, image_shape=None, preprocess=None, samples=None):
         """Permite testar o modelo na interface.
 
@@ -183,6 +234,8 @@ class Watcher:
 
     def wait(self):
         """Mantém a interface aberta para testes até Ctrl+C."""
+        if self._shared:  # quem espera é o centro de controle
+            return
         self.store.set(state="finished" if self.store.error is None else "error")
         print(f"Interface aberta em {self.url}. Use Ctrl+C para sair.", flush=True)
         try:
@@ -199,15 +252,18 @@ class Watcher:
     def close(self):
         """Deixa o modelo como antes e para o servidor."""
         self._uninstall()
-        if not self.server.stopping:
+        if not self._shared and not self.server.stopping:
             self.server.stop()
 
     def __enter__(self):
         return self
 
     def __exit__(self, kind, error, tb):
+        if self._shared:  # o centro de controle registra o fim
+            return
         if error is None:
-            self.store.set(state="finished")
+            self.store.set(state="finished", progress=self.store.progress and {
+                **self.store.progress, "phase": "done", "eta": None})
         else:
             self.store.set(state="error", error=f"{kind.__name__}: {error}")
 
@@ -216,11 +272,11 @@ class Watcher:
         s = self.store
         if self._origin == "playground" or s.paused or mode == "train" and s.delay:
             return True
-        return time.monotonic() - self._last_capture[mode] >= self._interval
+        return time.perf_counter() - self._last_capture[mode] >= self._interval
 
     def _begin(self, mode, inputs):
         """Começa um quadro. `inputs`: [(tensor, Array)]"""
-        self._last_capture[mode] = time.monotonic()
+        self._last_capture[mode] = time.perf_counter()  # no Windows, monotonic anda de 15 em 15 ms
         rec = self._pass = Pass(mode)
         self._leaf = 0
         self._sync()
@@ -413,7 +469,8 @@ class Watcher:
         self.store.add_graph(gid, {
             "nodes": nodes, "total": sum(math.prod(shape) for shape, _ in info.values())})
         frame = {"graph": gid, "mode": rec.mode, "origin": self._origin,
-                 "info": self._origin_info, "step": self.store.step, "time": time.time(),
+                 "info": self._origin_info, "step": self.store.step,
+                 "round": self.store.round, "epoch": (self.store.progress or {}).get("epoch"), "time": time.time(),
                  "phases": rec.phases, "lr": self._learning_rate(),
                  "prediction": rec.output, "nodes": rec.data}
         self._last_seq = self.store.add_frame(frame, rec.details)
@@ -423,21 +480,30 @@ class Watcher:
         """Ponto seguro entre passos: pausa, câmera lenta e pedidos da interface."""
         start = time.monotonic()
         store = self.store
-        while not self.server.stopping:
-            self._serve_requests()
-            with store.cond:
-                if store.requests:
-                    continue
-                if store.paused:
-                    if store.allowed > 0:
-                        store.allowed -= 1
-                        return
-                    store.cond.wait(0.5)
-                else:
-                    left = store.delay - (time.monotonic() - start)
-                    if left <= 0:
-                        return
-                    store.cond.wait(left)
+        try:
+            while not self.server.stopping:
+                self._serve_requests()
+                with store.cond:
+                    if store.halt:
+                        raise Stopped
+                    if store.tuned:
+                        tuned, store.tuned = store.tuned, {}
+                        if "lr" in tuned:
+                            self._set_learning_rate(tuned["lr"])
+                    if store.requests:
+                        continue
+                    if store.paused:
+                        if store.allowed > 0:
+                            store.allowed -= 1
+                            return
+                        store.cond.wait(0.5)
+                    else:
+                        left = store.delay - (time.monotonic() - start)
+                        if left <= 0:
+                            return
+                        store.cond.wait(left)
+        finally:
+            self._waited += time.monotonic() - start
 
     def _serve_requests(self):
         while True:
@@ -455,6 +521,8 @@ class Watcher:
                 req.done.set()
 
     def _infer(self, payload):
+        if self._play is None:
+            raise ValueError("O modelo ainda não está pronto para testes.")
         shape, preprocess, samples = self._play
         info = {}
         if "pixels" in payload:

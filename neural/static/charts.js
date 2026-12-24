@@ -97,13 +97,23 @@ export function waveValues(m, k) {
 }
 // Escala comum da camada. Um pico isolado sai do quadro, para o resto continuar visível.
 function waveTop(m) {
-  const px = pixels(m), v = Array.from(px, (p) => Math.abs(m.lo + (p / 255) * (m.hi - m.lo))).sort((a, b) => a - b);
-  return v[Math.floor(v.length * .985)] || v.at(-1) || 1;
+  const px = pixels(m), count = new Uint32Array(256);
+  for (const p of px) count[p]++;
+  const v = Array.from(count, (n, p) => [Math.abs(m.lo + (p / 255) * (m.hi - m.lo)), n]).filter(([, n]) => n).sort((a, b) => a[0] - b[0]);
+  let left = Math.floor(px.length * .985);
+  return v.find(([, n]) => (left -= n) < 0)?.[0] || v.at(-1)?.[0] || 1;
+}
+const shownPoints = (m, many) => Math.min(m.w, many ? WAVE_SHOWN / 2 : WAVE_SHOWN);
+// Ondas como números de -1 a 1, uma linha por canal. A placa de vídeo desenha o traço, nítido em qualquer zoom.
+export function waveData(m, many = m.n > 30) {
+  const px = pixels(m), w = shownPoints(m, many), top = waveTop(m), data = new Float32Array(w * m.n);
+  for (let k = 0; k < m.n; k++) for (let i = 0; i < w; i++) data[k * w + i] = clip((m.lo + (px[k * m.w + i] / 255) * (m.hi - m.lo)) / top);
+  return { data, w, h: m.n, many };
 }
 const clip = (v) => Math.max(-1, Math.min(1, v));
 export function waveImages(m) {
   const out = { n: m.n, w: SIDE, h: SIDE, count: m.n * SIDE * SIDE, lo: -1, hi: 1 }, px = new Uint8Array(out.count).fill(128);
-  const top = waveTop(m), small = m.n > 30, wide = small ? 4.2 : 2.4, last = Math.min(m.w, small ? WAVE_SHOWN / 2 : WAVE_SHOWN) - 1, pad = 7, mid = (SIDE - 1) / 2;
+  const top = waveTop(m), small = m.n > 30, wide = small ? 4.2 : 2.4, last = shownPoints(m, small) - 1, pad = 7, mid = (SIDE - 1) / 2;
   for (let k = 0; k < m.n; k++) {
     const v = waveValues(m, k), at = (x) => { const t = Math.max(0, Math.min(1, (x - pad) / (SIDE - 1 - 2 * pad))) * last, i = Math.min(last - 1, Math.floor(t)); return clip((v[i] + (v[i + 1] - v[i]) * (t - i)) / top); };
     for (let x = pad; x < SIDE - pad; x++) {
@@ -121,7 +131,7 @@ export function waveImages(m) {
 // Traçado de EEG: uma linha por eletrodo, todas em uma só imagem.
 export function tracingImage(m) {
   const side = 512, out = { n: 1, w: side, h: side, count: side * side, lo: -1, hi: 1 }, px = new Uint8Array(out.count).fill(128);
-  const left = 70, right = side - 14, row = (side - 24) / m.n, top = waveTop(m), wide = 3, last = Math.min(m.w, WAVE_SHOWN) - 1;
+  const left = 70, right = side - 14, row = (side - 24) / m.n, top = waveTop(m), wide = 3, last = shownPoints(m, false) - 1;
   for (let k = 0; k < m.n; k++) {
     const v = waveValues(m, k), mid = 12 + (k + .5) * row, at = (x) => { const t = Math.max(0, Math.min(1, (x - left) / (right - left))) * last, i = Math.min(last - 1, Math.floor(t)); return clip((v[i] + (v[i + 1] - v[i]) * (t - i)) / top); };
     for (let x = left; x < right; x++) {
@@ -251,21 +261,27 @@ export function lineChart(name) {
     showTip(e, num(p[1]), `${name}, passo ${int(p[0])}`);
   });
   svg.addEventListener("pointerleave", () => { hideTip(); for (const m of [cross, dot]) m.setAttribute("visibility", "hidden"); });
-  return { el, update(all) {
-    const valid = all.filter((p) => p[1] != null);
+  const thin = (list) => { // até 300 pontos: cada um é a média de um trecho
+    const size = Math.ceil(list.length / 300);
+    return size <= 1 ? list : Array.from({ length: Math.ceil(list.length / size) }, (_, i) => {
+      const part = list.slice(i * size, (i + 1) * size);
+      return [part.at(-1)[0], part.reduce((a, p) => a + p[1], 0) / part.length];
+    });
+  };
+  // ghost: { points, label }, a curva de um treino anterior, para comparar.
+  return { el, update(all, ghost) {
+    const valid = all.filter((p) => p[1] != null), old = thin((ghost?.points ?? []).filter((p) => p[1] != null));
     last.textContent = all.length ? (all.at(-1)[1] == null ? "NaN" : num(all.at(-1)[1])) : "–";
     if (!valid.length) return;
     const size = Math.ceil(valid.length / 300);
-    pts = size === 1 ? valid : Array.from({ length: Math.ceil(valid.length / size) }, (_, i) => {
-      const part = valid.slice(i * size, (i + 1) * size);
-      return [part.at(-1)[0], part.reduce((a, p) => a + p[1], 0) / part.length];
-    });
-    note.textContent = size > 1 ? `Cada ponto é a média de ${size} valores.` : "";
+    pts = thin(valid);
+    note.textContent = [old.length ? `Linha cinza: ${ghost.label}.` : "", size > 1 ? `Cada ponto é a média de ${size} valores.` : ""].filter(Boolean).join(" ");
+    const every = [...pts, ...old];
     const W = Math.max(160, svg.clientWidth || 300), H = 104, L = 44;
-    let lo = Math.min(...pts.map((p) => p[1])), hi = Math.max(...pts.map((p) => p[1]));
+    let lo = Math.min(...every.map((p) => p[1])), hi = Math.max(...every.map((p) => p[1]));
     if (lo >= 0 && lo < hi * .6) lo = 0;
     if (lo === hi) { const d = Math.abs(lo) * .1 || 1; lo -= d; hi += d; }
-    const x0 = pts[0][0], x1 = pts.at(-1)[0];
+    const x0 = Math.min(...every.map((p) => p[0])), x1 = Math.max(...every.map((p) => p[0]));
     geo = { W, H, x: (v) => L + (x1 > x0 ? (v - x0) / (x1 - x0) : 1) * (W - L - 8), y: (v) => H - ((v - lo) / (hi - lo)) * (H - 8) };
     svg.setAttribute("viewBox", `0 0 ${W} ${H + 18}`);
     svg.style.height = `${H + 18}px`;
@@ -278,9 +294,10 @@ export function lineChart(name) {
     const a = s("text", { x: L, y: H + 15 }), b = s("text", { x: W - 8, y: H + 15, "text-anchor": "end" });
     a.textContent = x1 > x0 ? `passo ${int(x0)}` : ""; b.textContent = int(x1);
     const end = pts.at(-1);
-    const d = pts.map((p, i) => `${i ? "L" : "M"}${geo.x(p[0]).toFixed(1)} ${geo.y(p[1]).toFixed(1)}`).join("");
+    const line = (list) => list.map((p, i) => `${i ? "L" : "M"}${geo.x(p[0]).toFixed(1)} ${geo.y(p[1]).toFixed(1)}`).join(""), d = line(pts);
     svg.replaceChildren(...nodes, a, b,
-      s("path", { class: "area", d: `${d}V${H}H${geo.x(x0).toFixed(1)}Z` }), s("path", { class: "line", d }),
+      ...(old.length ? [s("path", { class: "ghost", d: line(old) })] : []),
+      s("path", { class: "area", d: `${d}V${H}H${geo.x(pts[0][0]).toFixed(1)}Z` }), s("path", { class: "line", d }),
       s("circle", { class: "dot", r: 5, cx: geo.x(end[0]), cy: geo.y(end[1]) }), cross, dot);
   } };
 }

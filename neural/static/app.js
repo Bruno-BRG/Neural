@@ -32,13 +32,17 @@ events.onerror = () => { st.disconnected = true; renderStatus(); };
 on("status", (v) => {
   st.status = v; st.disconnected = false;
   for (const seq of st.frames.keys()) { if (seq < v.oldest) st.frames.delete(seq); else break; }
+  if (!st.frame) renderEmpty();
+  if (v.round !== st.round) { st.round = v.round; later("metrics", renderMetrics); }
   renderStatus(); later("timeline", renderTimeline);
 });
 on("graph", (g) => { g.byId = new Map(g.nodes.map((n) => [n.id, n])); st.graphs.set(g.id, g); });
 on("metrics", (list) => {
-  for (const [step, name, value] of list) {
-    if (!st.metrics.has(name)) st.metrics.set(name, []);
-    const a = st.metrics.get(name);
+  for (const [step, name, value, round = 1] of list) { // nome -> treino -> pontos
+    if (!st.metrics.has(name)) st.metrics.set(name, new Map());
+    const rounds = st.metrics.get(name);
+    if (!rounds.has(round)) rounds.set(round, []);
+    const a = rounds.get(round);
     a.push([step, value]);
     if (a.length > 20000) a.splice(0, 5000);
   }
@@ -46,8 +50,8 @@ on("metrics", (list) => {
 });
 on("frame", (f) => {
   st.frames.set(f.seq, f);
-  // Script só de inferência: abre direto na aba certa.
-  if (!st.picked && !st.frame && f.mode !== st.mode) setMode(f.mode);
+  // Script só de inferência: abre direto na aba certa. O teste de cada época de um treino não conta.
+  if (!st.picked && !st.frame && f.mode !== st.mode && !(f.mode === "infer" && st.status?.step)) setMode(f.mode);
   if (st.live && f.mode === st.mode) {
     const s = st.status;
     show(f, st.mode === "infer" || s && (s.paused || s.delay >= 1));
@@ -94,12 +98,13 @@ function setMode(mode) {
   fillCompare(); renderStatus();
   if (last) show(last); else renderEmpty();
 }
+const emptyText = () => (st.mode !== "train" ? "Nenhuma inferência ainda." : st.status?.knobs && !st.status.round && !st.status.readonly ? "Escolha os parâmetros e clique em Iniciar treino." : "Aguardando o primeiro passo de treino.");
 function renderEmpty() {
-  web.clear(st.mode === "train" ? "Aguardando o primeiro passo de treino." : "Nenhuma inferência ainda.");
+  web.clear(emptyText());
   $("graph").replaceChildren(); $("graph").removeAttribute("style"); $("graph-info").textContent = "";
   $("pipeline").replaceChildren(); $("compare-rows").replaceChildren(); $("prediction").hidden = true;
   detailKey = "";
-  const text = st.mode === "train" ? "Aguardando o primeiro passo de treino."
+  const text = st.mode === "train" ? emptyText()
     : st.status?.playground ? "Nenhuma inferência ainda. Use a área “Testar o modelo”."
     : "Nenhuma inferência ainda. Execute o modelo com model.eval().";
   $("detail").replaceChildren(h("p", { className: "muted", textContent: text }));
@@ -115,12 +120,12 @@ function renderStatus() {
   const active = ["waiting", "running"].includes(v.state) && !st.disconnected;
   $("state").textContent = st.disconnected ? (v.site ? "Sem conexão com o site" : "Sem conexão com o programa")
     : v.paused && active ? "Em pausa"
-    : { waiting: "Aguardando o modelo", running: "Em execução", finished: "Execução concluída", error: "Execução com erro", lost: "O treino parou de enviar dados", stopped: "Treino encerrado" }[v.state];
+    : { waiting: v.knobs ? "Pronto para treinar" : "Aguardando o modelo", running: "Em execução", finished: "Execução concluída", error: "Execução com erro", lost: "O treino parou de enviar dados", stopped: v.knobs && v.online !== false ? "Treino parado" : "Treino encerrado" }[v.state];
   $("state").className = `state ${st.disconnected || ["error", "lost"].includes(v.state) ? "bad" : active && !v.paused && v.state === "running" ? "run" : ""}`;
   $("pause").lastElementChild.textContent = v.paused ? "Continuar" : "Pausar";
   $("pause").classList.toggle("paused", v.paused);
   $("pause").setAttribute("aria-label", v.paused ? "Continuar" : "Pausar");
-  for (const id of ["pause", "step", "speed"]) $(id).disabled = !active || v.readonly;
+  for (const id of ["pause", "step", "speed"]) $(id).disabled = !active || v.readonly || (v.knobs && v.state !== "running");
   const opt = [...$("speed").options].find((o) => +o.value === v.delay);
   if (opt) $("speed").value = opt.value;
   $("back").hidden = !v.site;
@@ -129,7 +134,29 @@ function renderStatus() {
   $("playground").hidden = st.mode !== "infer" || !v.playground || v.online === false || v.readonly;
   renderNote();
   if (v.playground) setupPlayground(v.playground);
-  renderFacts();
+  renderFacts(); renderJourney(active); renderStudio(active);
+}
+// ---------- onde o treino está ----------
+const plural = (n, one, many) => `${int(n)} ${n === 1 ? one : many}`;
+const clock = (sec) => (sec < 60 ? `${int(sec)} s` : sec < 3600 ? `${int(sec / 60)} min` : `${num(+(sec / 3600).toFixed(1))} h`);
+function renderJourney(active) {
+  const v = st.status, p = v.progress ?? {}, done = v.state === "finished", bad = v.state === "error";
+  // Sem w.epochs, a etapa vem do que o programa executou.
+  const phase = done ? "done" : p.phase === "error" || p.phase === "stopped" ? (p.batch ? "train" : "prepare") : p.phase ?? (v.state === "waiting" ? "prepare" : v.step || st.mode === "train" ? "train" : "done");
+  const steps = [["prepare", "Preparar"], ["train", "Treinar"], ["test", "Testar"], ["done", "Inferência"]], at = steps.findIndex(([k]) => k === phase);
+  $("journey-steps").replaceChildren(...steps.map(([, name], i) => {
+    const el = h("li", { className: `${i < at ? "past" : ""}${i === at && bad ? "bad" : ""}`, textContent: name });
+    if (i === at) el.setAttribute("aria-current", "step");
+    return el;
+  }));
+  const now = [v.round > 1 || v.knobs && v.round ? `Treino ${v.round}` : "", p.epoch ? `Época ${int(p.epoch)}${p.epochs ? ` de ${int(p.epochs)}` : ""}` : ""].filter(Boolean).join(" · ");
+  $("journey-text").textContent = phase === "ready" ? "Pronto para treinar" : now || (v.step ? `Passo ${int(v.step)}` : "");
+  const more = phase === "ready" ? "" : v.state === "stopped" ? "Parado antes do fim" : bad ? "Parou com erro" : done ? (v.playground && v.online !== false ? "Modelo pronto para testes" : "Treino concluído")
+    : [p.batch ? `Lote ${int(p.batch)}${p.batches ? ` de ${int(p.batches)}` : ""}${phase === "test" ? " do teste" : ""}` : phase === "prepare" ? "Preparando os dados e o modelo" : "", v.paused ? "em pausa" : p.eta != null && active ? `faltam cerca de ${clock(p.eta)}` : ""].filter(Boolean).join(" · ");
+  $("journey-more").textContent = more;
+  const part = p.phase === "test" ? 1 : p.batches ? p.batch / p.batches : 0;
+  $("journey-bar").hidden = !p.epochs;
+  $("journey-bar").value = done ? 1 : p.epochs ? (p.epoch - 1 + part) / p.epochs : 0;
 }
 function renderFacts() {
   const f = st.frame, g = f && st.graphs.get(f.graph), v = st.status;
@@ -355,7 +382,7 @@ function renderDetail(frame) {
   parts.stats.replaceChildren(...rows.map(([k, v]) => h("div", {}, h("dt", { textContent: k }), h("dd", { textContent: v }))));
   parts.act.update(data.act); parts.grad.update(data.grad); parts.att?.update(data.attention);
   for (const [name, w, g] of parts.params) { w.update(data.params?.[name]); g.update(data.pgrad?.[name]); }
-  for (const [k, chart] of parts.trends ?? []) chart.update(frames().map((f) => [f.step, f.nodes[node]?.[k]]).filter((p) => p[1] != null));
+  for (const [k, chart] of parts.trends ?? []) chart.update(frames().filter((f) => f.round === frame.round).map((f) => [f.step, f.nodes[node]?.[k]]).filter((p) => p[1] != null));
 }
 
 // ================= comparação =================
@@ -400,13 +427,16 @@ function renderCompare() {
 // ================= métricas e previsão =================
 const charts = new Map();
 function renderMetrics() {
-  for (const [name, points] of st.metrics) {
+  const round = Math.max(1, st.status?.round ?? 1);
+  for (const [name, rounds] of st.metrics) {
     if (!charts.has(name)) {
       if (!charts.size) $("metric-charts").replaceChildren();
       charts.set(name, lineChart(name));
       $("metric-charts").append(charts.get(name).el);
     }
-    charts.get(name).update(points);
+    const now = rounds.get(round), before = Math.max(...[...rounds.keys()].filter((r) => r < round));
+    charts.get(name).el.hidden = !now;
+    if (now) charts.get(name).update(now, Number.isFinite(before) ? { points: rounds.get(before), label: `treino ${before}` } : null);
   }
 }
 function renderPrediction() {
@@ -487,7 +517,7 @@ function renderTimeline() {
   $("next").disabled = i < 0 || i >= list.length - 1;
   $("flow").disabled = reduced.matches;
   $("live").setAttribute("aria-pressed", st.live);
-  const text = !st.frame ? "Sem quadros" : st.mode === "train" ? `Passo ${int(st.frame.step)}` : `Inferência ${i + 1} de ${list.length}`;
+  const f = st.frame, text = !f ? "Sem quadros" : st.mode === "train" ? [st.status?.round > 1 && f.round ? `Treino ${f.round}` : "", f.epoch ? `Época ${int(f.epoch)}` : "", `Passo ${int(f.step)}`].filter(Boolean).join(" · ") : `Inferência ${i + 1} de ${list.length}`;
   $("frame-label").textContent = text;
   $("scrub").setAttribute("aria-valuetext", text);
 }
@@ -501,6 +531,88 @@ $("prev").onclick = () => move(-1);
 $("next").onclick = () => move(1);
 $("flow").onclick = () => { if (st.flow && st.stage) pickStage(st.stage); setFlow(!st.flow); };
 $("live").onclick = () => { st.live = true; const f = frames().at(-1); if (f) show(f); else renderTimeline(); };
+
+// ================= centro de controle =================
+// Os valores do formulário são da pessoa: o programa só os troca quando ela não mexeu neles.
+let knobKey = "", roundKey = "", dirty = new Set(), waiting = null;
+const fields = () => [...$("knob-list").querySelectorAll("[name]")];
+const read = (el) => (el.type === "checkbox" ? el.checked : el.type === "number" ? (el.value === "" ? null : +el.value) : el.value);
+const show1 = (v) => (typeof v === "boolean" ? (v ? "sim" : "não") : typeof v === "number" ? num(v) : v);
+function write(values) {
+  for (const el of fields()) if (el.name in values) { if (el.type === "checkbox") el.checked = values[el.name]; else el.value = values[el.name]; }
+}
+function field(k) {
+  const id = `knob-${k.name}`, live = k.live ? "Muda durante o treino" : "Vale no próximo treino";
+  let el;
+  if (k.kind === "choice") el = h("select", { id, name: k.name }, ...k.choices.map((c) => h("option", { value: c, textContent: c })));
+  else if (k.kind === "bool") el = h("input", { id, name: k.name, type: "checkbox" });
+  else {
+    el = h("input", { id, name: k.name, type: "number", required: true, step: k.kind === "int" ? "1" : "any" });
+    if (k.min != null) el.min = k.min;
+    if (k.max != null) el.max = k.max;
+  }
+  el.addEventListener("input", () => { if (read(el) === st.status.params[k.name]) dirty.delete(k.name); else dirty.add(k.name); renderKnobNote(); });
+  if (k.live) el.addEventListener("change", async () => {
+    if (st.status.state !== "running" || !el.reportValidity()) return;
+    if (await studio({ params: { [k.name]: read(el) } })) { dirty.delete(k.name); renderKnobNote(); }
+  });
+  const text = h("span", { textContent: k.label });
+  return h("label", { className: `knob${k.kind === "bool" ? " check" : ""}`, title: live }, ...(k.kind === "bool" ? [el, text] : [text, el]));
+}
+async function studio(body) {
+  try { st.status = await post("api/control", body); $("studio-error").hidden = true; renderStatus(); return true; }
+  catch (e) { waiting = null; $("studio-error").textContent = e.message; $("studio-error").hidden = false; renderStatus(); return false; }
+}
+function renderKnobNote() {
+  const v = st.status, live = v.knobs.filter((k) => k.live).map((k) => k.label), running = v.state === "running";
+  const later = v.knobs.filter((k) => dirty.has(k.name) && !(k.live && running)).map((k) => k.label);
+  $("knob-note").textContent = !running ? "" : later.length ? `${later.join(", ")}: ${later.length === 1 ? "vale" : "valem"} ao refazer o treino.`
+    : live.length ? `${live.join(", ")}: ${live.length === 1 ? "muda" : "mudam"} na hora. O resto vale ao refazer.` : "Para usar outros valores, refaça o treino.";
+  $("knob-note").hidden = !$("knob-note").textContent;
+}
+function renderStudio() {
+  const v = st.status;
+  $("studio").hidden = !v.knobs || v.readonly;
+  if ($("studio").hidden) return;
+  const key = JSON.stringify(v.knobs), on = !st.disconnected && v.online !== false, running = v.state === "running";
+  if (key !== knobKey) { knobKey = key; dirty.clear(); $("knob-list").replaceChildren(...v.knobs.map(field)); }
+  if (waiting && (v.round > waiting.round || waiting.stop && !running || Date.now() - waiting.since > 20000)) waiting = null;
+  if (!waiting) write(Object.fromEntries(Object.entries(v.params).filter(([k]) => !dirty.has(k) && document.activeElement?.name !== k)));
+  for (const el of fields()) el.disabled = !on;
+  $("start").disabled = !on || !!waiting; $("halt").disabled = !on || !running || !!waiting; $("halt").hidden = !running;
+  $("start").textContent = running ? "Parar e refazer" : v.round ? "Refazer treino" : "Iniciar treino";
+  $("studio-state").textContent = !on ? "Desconectado" : waiting ? (waiting.stop ? "Parando…" : "Começando…") : running ? (v.paused ? "Em pausa" : "Treinando") : "Pronto";
+  renderKnobNote(); renderRounds();
+}
+// Treinos feitos: só os parâmetros que mudaram entre eles e o resultado final.
+function renderRounds() {
+  const v = st.status, list = [...v.rounds].reverse(), key = JSON.stringify([v.rounds, v.goal]);
+  if (key === roundKey) return;
+  roundKey = key;
+  const varied = v.knobs.filter((k) => new Set(v.rounds.map((r) => r.params[k.name])).size > 1);
+  const END = { error: "parou com erro", stopped: "parado" };
+  const at = [...$("rounds").querySelectorAll("button")].indexOf(document.activeElement);
+  $("rounds").replaceChildren(...(list.length ? [h("h3", { textContent: "Treinos" }), ...list.map((r) => {
+    const goal = v.goal && r.results[v.goal] != null ? v.goal : Object.keys(r.results)[0], params = varied.map((k) => `${k.label} ${show1(r.params[k.name])}`);
+    const el = h("button", { type: "button", className: "round", title: "Copiar estes parâmetros para o formulário", onclick: () => {
+      write(r.params); for (const k of v.knobs) if (r.params[k.name] !== st.status.params[k.name]) dirty.add(k.name); else dirty.delete(k.name);
+      renderKnobNote();
+    } }, h("b", { textContent: `Treino ${r.n}` }), h("span", { textContent: r.state === "running" ? "agora" : goal ? `${goal} ${num(r.results[goal])}` : "" }),
+      h("span", { className: "muted", textContent: [...params, r.seconds != null ? clock(r.seconds) : "", END[r.state]].filter(Boolean).join(" · ") || "Parâmetros atuais" }));
+    if (r.n === v.round) el.setAttribute("aria-current", "true");
+    return el;
+  })] : []));
+  if (at >= 0) $("rounds").querySelectorAll("button")[at]?.focus();
+}
+$("knobs").onsubmit = (e) => {
+  e.preventDefault();
+  const values = Object.fromEntries(fields().map((el) => [el.name, read(el)]));
+  waiting = { round: st.status.round, since: Date.now() }; dirty.clear();
+  if (st.mode !== "train") setMode("train");
+  st.live = true;
+  studio({ start: values }).then((ok) => { if (!ok) for (const k of Object.keys(values)) dirty.add(k); });
+};
+$("halt").onclick = () => { waiting = { round: st.status.round, stop: true, since: Date.now() }; studio({ stop: true }); };
 
 // ================= controles =================
 for (const b of document.querySelectorAll("[data-mode]")) b.onclick = () => { st.picked = true; smooth(() => setMode(b.dataset.mode)); };

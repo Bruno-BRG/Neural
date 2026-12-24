@@ -1,10 +1,10 @@
 // Motor de luz da teia, em WebGL2: neurônios, ligações, pulsos, poeira, piso e brilho (bloom).
 // A posição está em pixels do palco. Com yaw e pitch iguais a zero, o desenho é plano.
-import { signed } from "./charts.js";
+import { signed, waveData } from "./charts.js";
 
 const SEG = 24, LEVELS = 5, DUST = 260;
 const COMMON = `#version 300 es
-precision highp float; precision highp sampler2DArray;
+precision highp float; precision highp sampler2D; precision highp sampler2DArray;
 uniform vec2 uSize; uniform vec3 uView; uniform vec4 uCam; uniform float uDist, uTime;
 const vec3 BLUE = vec3(.12, .46, 1.), RED = vec3(1., .16, .22), ORANGE = vec3(1., .42, .07), GRAY = vec3(.36, .42, .52);
 vec3 hue(float v) { return v >= 0. ? BLUE : RED; }
@@ -26,7 +26,7 @@ uniform float uK, uSel, uTurn, uFlash; uniform bool uTile;
 out vec2 vQ; out float vV, vOn, vPx; flat out int vI;
 void main() {
   vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
-  float pad = uTile ? 1.9 : 4.2;
+  float pad = uTile ? 1.5 : 3.;
   vV = mix(aVal.x, aVal.y, uK); vOn = mix(aVal.z, aVal.w, uSel); vI = gl_InstanceID; vQ = q * pad;
   float r = aPos.w * (1. + .22 * uFlash * abs(vV));
   if (uTile) { // o mapa vira de frente para o lado da camada
@@ -40,15 +40,34 @@ void main() {
 const NODE_F = `${COMMON}
 in vec2 vQ; in float vV, vOn, vPx; flat in int vI; out vec4 o;
 uniform bool uTile; uniform float uFlash; uniform vec3 uFlashColor; uniform sampler2DArray uMaps;
+uniform sampler2D uWave; uniform vec3 uTrace; // canais por placa, pontos e meia largura do traço
+float trace(vec2 u) { // ondas da placa, de -1 a 1: a altura e a cor são o valor
+  float rows = uTrace.x, last = uTrace.y - 1., best = 1e3, value = 0., px = max(fwidth(u.x), fwidth(u.y));
+  bool many = rows > 1.;
+  float x0 = many ? 70. / 512. : 7. / 96., x1 = many ? 498. / 512. : 89. / 96., row = many ? (488. / 512.) / rows : 1., amp = many ? row * .62 : 40.5 / 96.;
+  float dx = (x1 - x0) / last; int at = int(floor((clamp(u.x, x0, x1) - x0) / dx)), near = many ? int(floor((u.y - 12. / 512.) / row)) : 0;
+  for (int r = many ? near - 1 : 0; r <= (many ? near + 1 : 0); r++) {
+    if (r < 0 || float(r) >= rows) continue;
+    float mid = many ? 12. / 512. + (float(r) + .5) * row : .5; int line = many ? r : vI;
+    for (int i = max(0, at - 2); i <= min(int(last) - 1, at + 2); i++) {
+      float v0 = texelFetch(uWave, ivec2(i, line), 0).r, v1 = texelFetch(uWave, ivec2(i + 1, line), 0).r;
+      vec2 a = vec2(x0 + float(i) * dx, mid - v0 * amp), ab = vec2(dx, (v0 - v1) * amp), p = u - a;
+      float t = clamp(dot(p, ab) / dot(ab, ab), 0., 1.), d = length(p - ab * t);
+      if (d < best) { best = d; value = mix(v0, v1, t); }
+    }
+  }
+  float wide = max(uTrace.z, px * .7);
+  return (.68 + .32 * abs(value)) * (value < 0. ? -1. : 1.) * (1. - smoothstep(wide - px * .5, wide + px * .5, best));
+}
 void main() {
   float a = min(1., abs(vV)), dim = mix(.07, 1., vOn), px = 1.3 / vPx;
   vec3 glow = hue(vV) * (.02 + .5 * a * a) + uFlashColor * uFlash * (.06 + .4 * a);
   if (uTile) {
     vec2 e = abs(vQ) - .86; float d = length(max(e, 0.)) + min(max(e.x, e.y), 0.) - .14;
     float body = 1. - smoothstep(-px, px, d);
-    vec3 c = ramp(texture(uMaps, vec3(vQ * .5 + .5, float(vI))).r) * .92;
+    vec3 c = ramp(uTrace.x > 0. ? trace(vQ * .5 + .5) : texture(uMaps, vec3(vQ * .5 + .5, float(vI))).r) * .92;
     c += (hue(vV) * (.12 + .5 * a) + uFlashColor * uFlash * .6) * smoothstep(-.09, 0., d);
-    float halo = exp(-max(d, 0.) * 5.) * (1. - smoothstep(.55, .9, d)) * (1. - body);
+    float halo = exp(-max(d, 0.) * 6.) * (1. - smoothstep(.3, .5, d)) * (1. - body);
     o = vec4((c * body + glow * halo * .35) * dim, body * .94 * mix(.35, 1., vOn));
     return;
   }
@@ -58,7 +77,7 @@ void main() {
   vec3 c = ramp(vV) * light + hue(vV) * rim * (.12 + .7 * a) + GRAY * rim * .22;
   c += vec3(.9, .95, 1.) * pow(max(0., dot(n, normalize(vec3(-.3, -.5, .9)))), 40.) * (.12 + .5 * a);
   c += uFlashColor * uFlash * (.05 + .5 * a);
-  float halo = .4 * exp(-max(d - 1., 0.) * 2.6) * (1. - smoothstep(2.6, 4.2, d)) * (1. - body);
+  float halo = .4 * exp(-max(d - 1., 0.) * 2.8) * (1. - smoothstep(1.8, 3., d)) * (1. - body);
   o = vec4((c * body + glow * halo) * dim, body * mix(.25, 1., vOn)); // apagado fica transparente
 }`;
 const LINK_V = `${COMMON}${PROJECT}
@@ -244,12 +263,25 @@ export function createScene(canvas, onLost) {
       for (const c of cols) {
         const m = nodes.get(c.id) ?? mesh([4, 4]), a = new Float32Array(c.n * 8);
         nodes.delete(c.id); next.set(c.id, m);
-        for (let i = 0; i < c.n; i++) a.set([c.x[i], c.y[i], c.z[i], c.r, c.before?.[i] ?? c.level?.[i] ?? 0, c.level?.[i] ?? 0, c.was?.[i] ?? 1, c.on?.[i] ?? 1], i * 8);
+        for (let i = 0, j = 0; i < c.n; i++, j += 8) {
+          const v = c.level?.[i] ?? 0;
+          a[j] = c.x[i]; a[j + 1] = c.y[i]; a[j + 2] = c.z[i]; a[j + 3] = c.r;
+          a[j + 4] = c.before?.[i] ?? v; a[j + 5] = v; a[j + 6] = c.was?.[i] ?? 1; a[j + 7] = c.on?.[i] ?? 1;
+        }
         fill(m, a, c.n);
-        if (c.images && m.images !== c.images) {
+        const wave = c.wave ?? (c.leads && c.rows);
+        if (wave && m.images !== wave) {
+          const s = waveData(wave, c.wave ? undefined : false);
+          if (!m.tex || !m.trace) { if (m.tex) gl.deleteTexture(m.tex); m.tex = gl.createTexture(); }
+          m.images = wave; m.trace = [c.wave ? 1 : s.h, s.w, c.wave ? (s.many ? .034 : .02) : .005];
+          gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, s.w, s.h, 0, gl.RED, gl.FLOAT, s.data);
+          for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
+          for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+        } else if (!wave && c.images && m.images !== c.images) {
           const s = c.images, px = signed(s);
-          if (!m.tex) m.tex = gl.createTexture();
-          m.images = s;
+          if (!m.tex || m.trace) { if (m.tex) gl.deleteTexture(m.tex); m.tex = gl.createTexture(); }
+          m.images = s; m.trace = null;
           gl.bindTexture(gl.TEXTURE_2D_ARRAY, m.tex);
           gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R16F, s.w, s.h, c.n, 0, gl.RED, gl.FLOAT, px);
           for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, k === gl.TEXTURE_MIN_FILTER ? gl.LINEAR : gl.NEAREST);
@@ -297,8 +329,8 @@ export function createScene(canvas, onLost) {
       far.forEach((c, i) => {
         const m = nodes.get(c.id);
         if (m?.n) {
-          use("node", { ...base, uK: f.k, uSel: f.sel, uTurn: f.turn, uTile: !!m.tex, uFlash: w.flash(c), uFlashColor: color, uMaps: 1 });
-          if (m.tex) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, m.tex); }
+          use("node", { ...base, uK: f.k, uSel: f.sel, uTurn: f.turn, uTile: !!m.tex, uFlash: w.flash(c), uFlashColor: color, uMaps: 1, uWave: 2, uTrace: m.trace ?? [0, 0, 0] });
+          if (m.tex) { gl.activeTexture(m.trace ? gl.TEXTURE2 : gl.TEXTURE1); gl.bindTexture(m.trace ? gl.TEXTURE_2D : gl.TEXTURE_2D_ARRAY, m.tex); }
           gl.bindVertexArray(m.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, m.n);
         }
         if (!flat) strands(after[i]);

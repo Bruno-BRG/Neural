@@ -310,3 +310,14 @@ def test_signal_in_keras(start):  # noqa: F811
     cols, _ = web_of(w)
     waves = [c["wave"] and (c["wave"]["n"], c["wave"]["w"]) for c in cols.values()]
     assert waves == [(16, 60), (8, 56), None]
+
+
+def test_fit_shows_the_epoch(start):  # noqa: F811
+    model = cnn()
+    model.compile("sgd", "sparse_categorical_crossentropy")
+    w = start(model)
+    model.fit(X[:16], Y[:16], epochs=2, batch_size=8, verbose=0, validation_data=(X[:8], Y[:8]))
+    p = w.store.progress
+    assert (p["phase"], p["epoch"], p["epochs"]) == ("test", 2, 2)
+    w._set_learning_rate(.005)
+    assert w._learning_rate() == pytest.approx(.005)

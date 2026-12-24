@@ -1,6 +1,8 @@
 """Neural: veja uma rede neural por dentro, em tempo real. Aceita PyTorch e TensorFlow/Keras."""
 
-__all__ = ["watch"]
+from .knobs import Param as param
+
+__all__ = ["param", "studio", "watch"]
 
 
 def _framework(model):
@@ -35,8 +37,43 @@ def watch(model, optimizer=None, **options):
         max_fps:      limite de quadros completos por segundo.
         max_frames, max_bytes: limites do histórico na memória.
     """
+    return backend(model)(model, optimizer, **options)
+
+
+def backend(model):
     if _framework(model) == "torch":
         from .torch_watcher import TorchWatcher as Backend
     else:
         from .keras_watcher import KerasWatcher as Backend
-    return Backend(model, optimizer, **options)
+    return Backend
+
+
+def studio(train, params, **options):
+    """Centro de controle: a tela inicia, para e refaz o treino com outros parâmetros.
+
+        def treinar(p, watch):
+            model = Rede(p.neuronios)
+            optimizer = torch.optim.Adam(model.parameters(), lr=p.lr)
+            w = watch(model, optimizer)
+            for epoch in w.epochs(p.epocas):
+                for x, y in w.batches(loader):
+                    ...
+                    w.log(loss=loss)
+                for x, y in w.batches(teste, "test"):
+                    ...
+
+        neural.studio(treinar, {
+            "epocas": neural.param(10, 1, 100, label="Épocas"),
+            "lr": neural.param(1e-3, 1e-6, 1, label="Taxa de aprendizado", live=True),
+            "neuronios": neural.param(64, 1, 1024, label="Neurônios"),
+        })
+
+    A chamada fica aberta até Ctrl+C. Um parâmetro com `live=True` muda durante o treino; o que se
+    chama `lr` vai direto para o otimizador.
+
+    Opções, além das de `watch`:
+        goal:  nome da métrica usada para comparar os treinos.
+        start: True começa o primeiro treino sem esperar a tela.
+    """
+    from .studio import Studio
+    Studio(train, params, **options).run()

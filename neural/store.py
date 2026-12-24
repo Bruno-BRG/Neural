@@ -5,6 +5,8 @@ import threading
 import time
 from collections import OrderedDict, deque
 
+from . import knobs
+
 
 class Store:
     missing = "Este quadro já saiu da memória."  # resposta quando não há o detalhe pedido
@@ -15,7 +17,7 @@ class Store:
         self.title = title
         self.graphs = {}
         self.frames = OrderedDict()   # seq -> (json leve, {nó: json detalhado}, bytes)
-        self.metrics = deque(maxlen=20_000)  # (seq, passo, nome, valor)
+        self.metrics = deque(maxlen=20_000)  # (seq, passo, nome, valor, treino)
         self.max_frames, self.max_bytes = max_frames, max_bytes
         self._bytes = 0
         self._frame_seq = 0
@@ -31,6 +33,14 @@ class Store:
         self.step = 0
         self.rate = None
         self.requests = deque()
+        # Onde o treino está: {phase, epoch, epochs, batch, batches, eta}.
+        self.progress = None
+        # Centro de controle (neural.studio). Sem ele, knobs fica None.
+        self.knobs, self.params, self.goal = None, {}, None
+        self.round, self.rounds = 1, []   # treinos feitos neste programa
+        self.order = None                 # parâmetros do próximo treino
+        self.halt = False                 # pede para o treino atual parar
+        self.tuned = {}                   # mudanças que ainda não chegaram ao otimizador
 
     # ---------- escrita ----------
     def add_graph(self, gid, graph):
@@ -60,7 +70,7 @@ class Store:
         with self.cond:
             for name, value in values.items():
                 self._metric_seq += 1
-                self.metrics.append((self._metric_seq, step, name, value))
+                self.metrics.append((self._metric_seq, step, name, value, self.round))
             self.cond.notify_all()
 
     def set(self, **values):
@@ -70,7 +80,10 @@ class Store:
             self.cond.notify_all()
 
     def control(self, body):
-        """Pausa, câmera lenta e avanço de um passo. ValueError se o atraso não for um número."""
+        """Pausa, câmera lenta, avanço de um passo, parâmetros, início e parada do treino.
+
+        ValueError se um valor não serve. Neste caso, nada muda.
+        """
         delay = None
         if "delay" in body:
             try:
@@ -78,6 +91,10 @@ class Store:
             except (TypeError, ValueError):
                 raise ValueError("atraso inválido") from None
         with self.cond:
+            order = knobs.merge(self.knobs, self.params, body["start"]) if "start" in body else None
+            live = knobs.merge(self.knobs, self.params, body["params"], True) if "params" in body else None
+            if body.get("stop") and self.knobs is None:
+                raise ValueError("Este treino não pode ser parado pela tela.")
             if "paused" in body:
                 self.paused = bool(body["paused"])
                 self.allowed = 0
@@ -86,6 +103,13 @@ class Store:
             if body.get("step"):
                 self.paused = True
                 self.allowed += 1
+            if live is not None:
+                self.tuned = {**self.tuned, **{k: v for k, v in live.items()
+                                               if v != self.params.get(k)}}
+                self.params = live
+            if order is not None or body.get("stop"):
+                self.order, self.halt = order, self.state == "running"
+                self.paused, self.allowed = False, 0
             self.cond.notify_all()
             return self.status()
 
@@ -100,6 +124,8 @@ class Store:
         return {"title": self.title, "state": self.state, "error": self.error,
                 "paused": self.paused, "delay": self.delay, "step": self.step,
                 "rate": self.rate, "playground": self.playground, "note": self.note,
+                "progress": self.progress, "knobs": self.knobs, "params": self.params,
+                "goal": self.goal, "round": self.round, "rounds": self.rounds,
                 "oldest": next(iter(self.frames), 0)}
 
     def stream(self, stopped, extra=None):

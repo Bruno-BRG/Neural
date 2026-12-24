@@ -160,7 +160,7 @@ def test_metrics_belong_to_the_right_step(start):
     opt.step()
     w.log(after=float("nan"))
     assert [m[1:] for m in w.store.metrics] == [
-        (1, "before", pytest.approx(loss.item())), (1, "after", None)]
+        (1, "before", pytest.approx(loss.item()), 1), (1, "after", None, 1)]
 
 
 def test_pause_step_and_infer_while_paused(start):

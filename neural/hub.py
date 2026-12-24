@@ -29,11 +29,13 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import knobs
 from .server import FILES, STATIC, Handler, Server
 from .store import Store
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 WHEEL = f"neural_watch-{VERSION}-py3-none-any.whl"
+NOTEBOOKS = {"/controle_colab.ipynb", "/eegnet_colab.ipynb"}
 SITE = {"/site.css": "text/css", "/site.js": "text/javascript", "/hero.webp": "image/webp"}
 MAX_PUSH, MAX_TEXT = 24 * 2**20, 96 * 2**20   # envio comprimido e aberto
 MAX_FRAMES, MAX_BYTES = 120, 48 * 2**20       # guardados por treino
@@ -54,7 +56,7 @@ CREATE TABLE IF NOT EXISTS frames(run TEXT, seq INTEGER, light BLOB, size INTEGE
 CREATE TABLE IF NOT EXISTS details(run TEXT, seq INTEGER, node TEXT, json BLOB,
     PRIMARY KEY(run, seq, node));
 CREATE TABLE IF NOT EXISTS metrics(id INTEGER PRIMARY KEY, run TEXT, step INTEGER, name TEXT,
-    value REAL);
+    value REAL, round INTEGER DEFAULT 1);
 CREATE INDEX IF NOT EXISTS metrics_run ON metrics(run, id);
 CREATE INDEX IF NOT EXISTS runs_user ON runs(user);
 CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT);
@@ -91,6 +93,8 @@ class Database:
         self._db = sqlite3.connect(folder / "neural.db", check_same_thread=False)
         self._lock = threading.RLock()
         self._db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
+        if "round" not in {c[1] for c in self._db.execute("PRAGMA table_info(metrics)")}:
+            self._db.execute("ALTER TABLE metrics ADD COLUMN round INTEGER DEFAULT 1")
         self._db.row_factory = sqlite3.Row
 
     def __enter__(self):
@@ -155,9 +159,9 @@ class RunStore(Store):
             self.frames[r["seq"]] = (unpack(r["light"]), None, r["size"])
             self._bytes += r["size"]
             self._frame_seq = r["seq"]
-        for r in db.rows("SELECT step, name, value FROM metrics WHERE run=? ORDER BY id", self.id):
+        for r in db.rows("SELECT step, name, value, round FROM metrics WHERE run=? ORDER BY id", self.id):
             self._metric_seq += 1
-            self.metrics.append((self._metric_seq, r["step"], r["name"], r["value"]))
+            self.metrics.append((self._metric_seq, r["step"], r["name"], r["value"], r["round"]))
 
     @property
     def online(self):
@@ -178,8 +182,8 @@ class RunStore(Store):
         graphs = [(str(json.loads(g)["id"]), clean(g)) for g in body.get("graphs", [])[:64]]
         details = [(int(d["seq"]), str(d["node"]), clean(d["json"]) if d.get("json") else None)
                    for d in body.get("details", [])]
-        metrics = [(int(s), str(n)[:80], None if v is None else float(v))
-                   for s, n, v in body.get("metrics", [])[-MAX_METRICS:]]
+        metrics = [(int(s), str(n)[:80], None if v is None else float(v), int(r[0]) if r else 1)
+                   for s, n, v, *r in body.get("metrics", [])[-MAX_METRICS:]]
         with self.cond, self.db as run:
             if self.closed:
                 raise Problem(410, "este treino foi apagado.")
@@ -222,11 +226,11 @@ class RunStore(Store):
                 self._bytes -= size
                 for table in ("frames", "details"):
                     run(f"DELETE FROM {table} WHERE run=? AND seq=?", (self.id, old))
-            for step, name, value in metrics:
+            for step, name, value, number in metrics:
                 self._metric_seq += 1
-                self.metrics.append((self._metric_seq, step, name, value))
-                run("INSERT INTO metrics(run, step, name, value) VALUES(?,?,?,?)",
-                    (self.id, step, name, value))
+                self.metrics.append((self._metric_seq, step, name, value, number))
+                run("INSERT INTO metrics(run, step, name, value, round) VALUES(?,?,?,?,?)",
+                    (self.id, step, name, value, number))
             if metrics:
                 run("DELETE FROM metrics WHERE run=? AND id <= (SELECT id FROM metrics WHERE run=? "
                     "ORDER BY id DESC LIMIT 1 OFFSET ?)", (self.id, self.id, MAX_METRICS))
@@ -236,7 +240,9 @@ class RunStore(Store):
                     req.result, req.error = r.get("result"), r.get("error")
                     req.done.set()
             saved = {k: getattr(self, k) for k in ("title", "state", "error", "step", "rate",
-                                                   "playground", "note", "paused", "delay", "left")}
+                                                   "playground", "note", "paused", "delay", "left",
+                                                   "progress", "knobs", "params", "goal", "round",
+                                                   "rounds")}
             run("UPDATE runs SET title=?, seen=?, status=? WHERE id=?",
                 (self.title, self.seen, json.dumps(saved), self.id))
             self.cond.notify_all()
@@ -249,12 +255,17 @@ class RunStore(Store):
         self.note = str(s["note"])[:500] if s.get("note") else None
         self.step = int(s.get("step") or 0)
         self.rate = float(s["rate"]) if s.get("rate") is not None else None
+        self.progress = knobs.load_progress(s.get("progress"))
+        self.knobs = knobs.load_knobs(s.get("knobs"))
+        self.goal = str(s["goal"])[:80] if s.get("goal") else None
+        self.round, self.rounds = int(s.get("round") or 0), knobs.load_rounds(s.get("rounds"))
         play = s.get("playground")
         self.playground = None if not play else {
             "image": [int(v) for v in play["image"]][:3] if play.get("image") else None,
             "samples": int(play.get("samples") or 0)}
         if int(s.get("rev") or 0) >= self._rev:  # o treino já aplicou o último comando
             self.paused, self.delay = bool(s.get("paused")), float(s.get("delay") or 0)
+            self.params = knobs.load_values(s.get("params"))
 
     # ---------- a tela pede ----------
     def _command(self, **command):
@@ -288,7 +299,7 @@ class RunStore(Store):
                 raise Problem(409, "O treino não está conectado.")
             super().control(body)
             self._rev = self._command(control={
-                k: body[k] for k in ("paused", "delay", "step") if k in body})
+                k: body[k] for k in ("paused", "delay", "step", "params", "start", "stop") if k in body})
             return self.status()
 
     def ask(self, req):
@@ -404,14 +415,18 @@ class Hub(Server):
             state = status.get("state", "waiting")
             if state in ("waiting", "running") and time.time() - seen > LOST:
                 state = "lost"
-            name = self.db.row("SELECT name FROM metrics WHERE run=? ORDER BY id LIMIT 1", r["id"])
+            last = self.db.row("SELECT MAX(round) AS n FROM metrics WHERE run=?", r["id"])["n"]
+            name = self.db.row("SELECT name FROM metrics WHERE run=? AND round=? "
+                               "ORDER BY name=? DESC, id LIMIT 1", r["id"], last, status.get("goal"))
             points = [] if not name else [m["value"] for m in self.db.rows(
-                "SELECT value FROM metrics WHERE run=? AND name=? AND value IS NOT NULL "
-                "ORDER BY id DESC LIMIT 400", r["id"], name["name"])][::-1]
+                "SELECT value FROM metrics WHERE run=? AND name=? AND round=? "
+                "AND value IS NOT NULL ORDER BY id DESC LIMIT 400", r["id"], name["name"], last)][::-1]
             step = max(1, len(points) // 60)
             out.append({"id": r["id"], "title": r["title"], "created": r["created"], "seen": seen,
                         "public": bool(r["public"]), "state": state,
                         "paused": bool(status.get("paused")), "step": status.get("step", 0),
+                        "round": status.get("round", 1), "progress": status.get("progress"),
+                        "control": bool(status.get("knobs")),
                         "metric": name and name["name"], "last": points[-1] if points else None,
                         "points": points[::step]})
         return out
@@ -552,9 +567,9 @@ class SiteHandler(Handler):
                                     "open": server.signup_open, "demo": server.demo, "wheel": WHEEL})
         if path == "/api/runs":
             return self._send(200, {"runs": server.list_runs(self._need_user()["id"])})
-        if path == "/eegnet_colab.ipynb":
+        if path in NOTEBOOKS:
             self._need_user()
-            return self._notebook()
+            return self._notebook(path[1:])
         if path == f"/pacote/{WHEEL}":
             return self._wheel()
         if path.startswith("/api/push/") and len(parts) == 5 and parts[4] == "commands":
@@ -610,16 +625,16 @@ class SiteHandler(Handler):
         self._by_key(key)
         self._send(200, wheel(), "application/octet-stream")
 
-    def _notebook(self):
+    def _notebook(self, name):
         host = self.headers.get("Host", "")
         if not re.fullmatch(r"[\w.\-:\[\]]+", host):
             raise Problem(400, "endereço inválido")
         site = f"{'https' if self._https() else 'http'}://{host}"
-        text = (STATIC / "eegnet_colab.ipynb").read_text("utf-8").replace("https://SEU-SITE", site)
+        text = (STATIC / name).read_text("utf-8").replace("https://SEU-SITE", site)
         body = text.encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ipynb+json")
-        self.send_header("Content-Disposition", 'attachment; filename="eegnet_colab.ipynb"')
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

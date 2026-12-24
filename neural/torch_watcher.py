@@ -231,8 +231,10 @@ class TorchWatcher(Watcher):
     def _step_post(self, optimizer, args, kwargs):
         if self._pending is not None:
             self._after_optimizer(self._pending)
-        self._finish_step()
-        self._before = None
+        try:
+            self._finish_step()
+        finally:
+            self._before = None
 
     def _named(self):
         return dict(self.model.named_parameters())
@@ -257,6 +259,13 @@ class TorchWatcher(Watcher):
     def _learning_rate(self):
         lr = self.optimizer.param_groups[0].get("lr") if self.optimizer else None
         return float(lr) if lr is not None else None
+
+    def _set_learning_rate(self, value):
+        for group in self.optimizer.param_groups if self.optimizer else ():
+            if torch.is_tensor(group.get("lr")):
+                group["lr"].fill_(value)
+            else:
+                group["lr"] = value
 
     # ================= testes =================
     def _drawing(self, pixels, shape, preprocess):

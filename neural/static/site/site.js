@@ -70,6 +70,7 @@ if ($("runs")) {
     return h("div", { className: "spark" }, s("svg", { viewBox: "0 0 100 34", preserveAspectRatio: "none", role: "img", "aria-label": `Histórico de ${run.metric}` }, s("path", { d: `M${d}` })),
       h("span", {}, num(run.last), h("small", { textContent: run.metric })));
   }
+  const where = (run) => [run.round > 1 ? `Treino ${run.round}` : "", run.progress?.epoch ? `Época ${run.progress.epoch}${run.progress.epochs ? ` de ${run.progress.epochs}` : ""}` : "", `Passo ${run.step.toLocaleString("pt-BR")}`].filter(Boolean).join(" · ");
   function card(run) {
     const link = `${location.origin}/r/${run.id}/`, live = run.state === "running" || run.state === "waiting";
     const share = h("button", { type: "button", textContent: run.public ? "Público" : "Compartilhar", onclick: () => act(async () => {
@@ -82,8 +83,8 @@ if ($("runs")) {
     }) });
     return h("article", { className: "panel run-card" },
       h("div", {}, h("h2", {}, h("a", { href: `/r/${run.id}/`, textContent: run.title })),
-        h("div", { className: "about muted" }, h("span", { className: `state ${["error", "lost"].includes(run.state) ? "bad" : live && !run.paused ? "run" : ""}`, textContent: live && run.paused ? "Em pausa" : STATE[run.state] }),
-          h("span", { textContent: `Passo ${run.step.toLocaleString("pt-BR")}` }), h("span", { textContent: day.format(run.created * 1000) }))),
+        h("div", { className: "about muted" }, h("span", { className: `state ${["error", "lost"].includes(run.state) ? "bad" : live && !run.paused ? "run" : ""}`, textContent: live && run.paused ? "Em pausa" : run.control && run.state === "waiting" ? "Pronto para treinar" : STATE[run.state] }),
+          h("span", { textContent: where(run) }), h("span", { textContent: day.format(run.created * 1000) }))),
       spark(run),
       h("div", { className: "buttons" }, share, h("button", { type: "button", className: "danger", textContent: "Apagar", onclick: () => act(async () => {
         if (await ask("Apagar este treino?", `Os dados de “${run.title}” saem do site e não voltam.${live ? " O treino continua no seu programa." : ""}`, "Apagar")) await call(`/r/${run.id}/api/delete`, {});

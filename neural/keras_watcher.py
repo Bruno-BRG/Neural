@@ -48,6 +48,28 @@ def _patch(obj, name, make):
     return lambda: vars(obj).pop(name, None)
 
 
+class _Progress(keras.callbacks.Callback):
+    def __init__(self, watcher):
+        super().__init__()
+        self._watcher = watcher
+
+    def on_train_begin(self, logs=None):
+        self._watcher._clock, self._watcher._waited = time.monotonic(), 0.0
+
+    def on_epoch_begin(self, epoch, logs=None):
+        self._watcher._advance(phase="train", epoch=epoch + 1, epochs=self.params.get("epochs"),
+                               batch=0, batches=self.params.get("steps"))
+
+    def on_train_batch_begin(self, batch, logs=None):
+        self._watcher._advance(phase="train", batch=batch + 1)
+
+    def on_test_begin(self, logs=None):
+        self._watcher._advance(phase="test", batch=0, batches=None)
+
+    def on_test_batch_begin(self, batch, logs=None):
+        self._watcher._advance(batch=batch + 1)
+
+
 class KerasWatcher(Watcher):
     note = ("Keras: cada quadro capturado roda sem compilação (modo eager). Os tempos mostrados "
             "são maiores que os do treino compilado.")
@@ -71,6 +93,7 @@ class KerasWatcher(Watcher):
                             lambda f, k=kind: functools.partial(self._make_function, k, f)))
                 if getattr(self.model, f"{kind}_function", None) is not None:
                     self._wrap_function(kind)
+            undo(_patch(self.model, "fit", lambda f: functools.partial(self._fit, f)))
             undo(_patch(self.model, "evaluate",
                         lambda f: functools.partial(self._evaluate, f)))
 
@@ -189,6 +212,14 @@ class KerasWatcher(Watcher):
             self._mode_hint = None
             if undo:
                 undo()
+
+    def _fit(self, original, *args, **kwargs):
+        """Mostra a época e o lote do `model.fit`."""
+        given = kwargs.get("callbacks")
+        if len(args) < 6 and not isinstance(given, keras.callbacks.CallbackList):
+            given = [] if given is None else given if isinstance(given, (list, tuple)) else [given]
+            kwargs["callbacks"] = [*given, _Progress(self)]
+        return original(*args, **kwargs)
 
     def _evaluate(self, original, *args, **kwargs):
         result = original(*args, **kwargs)
@@ -536,6 +567,11 @@ class KerasWatcher(Watcher):
     def _learning_rate(self):
         optimizer = self._optimizer()
         return float(optimizer.learning_rate) if optimizer is not None else None
+
+    def _set_learning_rate(self, value):
+        optimizer = self._optimizer()
+        if optimizer is not None:
+            optimizer.learning_rate = value
 
     # ================= testes =================
     def _image_size(self, shape):

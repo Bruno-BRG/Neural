@@ -310,6 +310,7 @@ def test_package_and_notebook(site):
     names = zipfile.ZipFile(BytesIO(data)).namelist()
     assert "neural/remote.py" in names and "neural/static/web.js" in names
     assert "neural/hub.py" not in names
-    book = json.loads(ana("/eegnet_colab.ipynb", raw=True)[1])
-    text = "".join("".join(c["source"]) for c in book["cells"])
-    assert f'SITE = "{site.url}"' in text and "SEU-SITE" not in text and WHEEL in text
+    for name in ("controle", "eegnet"):
+        book = json.loads(ana(f"/{name}_colab.ipynb", raw=True)[1])
+        text = "".join("".join(c["source"]) for c in book["cells"])
+        assert f'SITE = "{site.url}"' in text and "SEU-SITE" not in text and WHEEL in text

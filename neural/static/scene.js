@@ -23,11 +23,12 @@ vec4 clip(vec2 q) { return vec4(q.x / uSize.x * 2. - 1., 1. - q.y / uSize.y * 2.
 const NODE_V = `${COMMON}${PROJECT}
 layout(location=0) in vec4 aPos; layout(location=1) in vec4 aVal; // valor antes, valor agora, aceso antes, aceso agora
 uniform float uK, uSel, uTurn, uFlash; uniform bool uTile;
-out vec2 vQ; out float vV, vOn, vPx; flat out int vI;
+uniform float uScale; out vec2 vQ; out float vV, vOn, vPx; flat out int vI; flat out float vWide;
 void main() {
   vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
   float pad = uTile ? 1.5 : 3.;
   vV = mix(aVal.x, aVal.y, uK); vOn = mix(aVal.z, aVal.w, uSel); vI = gl_InstanceID; vQ = q * pad;
+  vWide = aPos.w * 2. * project(aPos.xyz).z * uScale; // lado da placa, em pixels reais
   float r = aPos.w * (1. + .22 * uFlash * abs(vV));
   if (uTile) { // o mapa vira de frente para o lado da camada
     vec3 p = project(aPos.xyz + vec3(cos(uTurn), 0., sin(uTurn)) * vQ.x * r + vec3(0., vQ.y * r, 0.));
@@ -38,19 +39,22 @@ void main() {
   }
 }`;
 const NODE_F = `${COMMON}
-in vec2 vQ; in float vV, vOn, vPx; flat in int vI; out vec4 o;
+in vec2 vQ; in float vV, vOn, vPx; flat in int vI; flat in float vWide; out vec4 o;
 uniform bool uTile; uniform float uFlash; uniform vec3 uFlashColor; uniform sampler2DArray uMaps;
 uniform sampler2D uWave; uniform vec3 uTrace; // canais por placa, pontos e meia largura do traço
 float trace(vec2 u) { // ondas da placa, de -1 a 1: a altura e a cor são o valor
-  float rows = uTrace.x, last = uTrace.y - 1., best = 1e3, value = 0., px = max(fwidth(u.x), fwidth(u.y));
+  float rows = uTrace.x, count = uTrace.y, best = 1e3, value = 0., px = max(fwidth(u.x), fwidth(u.y));
   bool many = rows > 1.;
   float x0 = many ? 70. / 512. : 7. / 96., x1 = many ? 498. / 512. : 89. / 96., row = many ? (488. / 512.) / rows : 1., amp = many ? row * .62 : 40.5 / 96.;
-  float dx = (x1 - x0) / last; int at = int(floor((clamp(u.x, x0, x1) - x0) / dx)), near = many ? int(floor((u.y - 12. / 512.) / row)) : 0;
+  // De longe, cada ponto é a média de vizinhos: uma linha lisa em vez de riscos menores que um pixel.
+  int from = 0;
+  for (int l = 0; l < 4 && count > 8. && (x1 - x0) / (count - 1.) * vWide * .6 < 3.2; l++) { from += int(count); count = ceil(count / 2.); }
+  float last = count - 1., dx = (x1 - x0) / last; int at = int(floor((clamp(u.x, x0, x1) - x0) / dx)), near = many ? int(floor((u.y - 12. / 512.) / row)) : 0;
   for (int r = many ? near - 1 : 0; r <= (many ? near + 1 : 0); r++) {
     if (r < 0 || float(r) >= rows) continue;
     float mid = many ? 12. / 512. + (float(r) + .5) * row : .5; int line = many ? r : vI;
     for (int i = max(0, at - 2); i <= min(int(last) - 1, at + 2); i++) {
-      float v0 = texelFetch(uWave, ivec2(i, line), 0).r, v1 = texelFetch(uWave, ivec2(i + 1, line), 0).r;
+      float v0 = texelFetch(uWave, ivec2(from + i, line), 0).r, v1 = texelFetch(uWave, ivec2(from + i + 1, line), 0).r;
       vec2 a = vec2(x0 + float(i) * dx, mid - v0 * amp), ab = vec2(dx, (v0 - v1) * amp), p = u - a;
       float t = clamp(dot(p, ab) / dot(ab, ab), 0., 1.), d = length(p - ab * t);
       if (d < best) { best = d; value = mix(v0, v1, t); }
@@ -59,13 +63,18 @@ float trace(vec2 u) { // ondas da placa, de -1 a 1: a altura e a cor são o valo
   float wide = max(uTrace.z, px * .7);
   return (.68 + .32 * abs(value)) * (value < 0. ? -1. : 1.) * (1. - smoothstep(wide - px * .5, wide + px * .5, best));
 }
+float cells(vec2 u) { // de perto, células com borda nítida; de longe, a média delas
+  vec2 size = vec2(textureSize(uMaps, 0).xy), dx = dFdx(u), dy = dFdy(u), t = u * size, f = max(fwidth(t), 1e-4), i = floor(t + .5);
+  t = i + clamp((t - i) / f, -.5, .5);
+  return textureGrad(uMaps, vec3(mix(t / size, u, step(1., max(f.x, f.y))), float(vI)), dx * .6, dy * .6).r;
+}
 void main() {
   float a = min(1., abs(vV)), dim = mix(.07, 1., vOn), px = 1.3 / vPx;
   vec3 glow = hue(vV) * (.02 + .5 * a * a) + uFlashColor * uFlash * (.06 + .4 * a);
   if (uTile) {
     vec2 e = abs(vQ) - .86; float d = length(max(e, 0.)) + min(max(e.x, e.y), 0.) - .14;
     float body = 1. - smoothstep(-px, px, d);
-    vec3 c = ramp(uTrace.x > 0. ? trace(vQ * .5 + .5) : texture(uMaps, vec3(vQ * .5 + .5, float(vI))).r) * .92;
+    vec3 c = ramp(uTrace.x > 0. ? trace(vQ * .5 + .5) : cells(vQ * .5 + .5)) * .92;
     c += (hue(vV) * (.12 + .5 * a) + uFlashColor * uFlash * .6) * smoothstep(-.09, 0., d);
     float halo = exp(-max(d, 0.) * 6.) * (1. - smoothstep(.3, .5, d)) * (1. - body);
     o = vec4((c * body + glow * halo * .35) * dim, body * .94 * mix(.35, 1., vOn));
@@ -104,7 +113,7 @@ uniform float uBase, uD0, uD1, uPos, uDir, uAmb, uGrow, uFrom, uBand; uniform bo
 void main() {
   float grown = 1. - smoothstep(uGrow - .12, uGrow, uFrom > .5 ? 1. - vT : vT);
   if (uBand > 0.) { o = vec4(GRAY * .10 * (1. - vSide * vSide) * uBase * grown, 0.); return; }
-  float x = abs(vSide), core = exp(-x * x * 9.) + .07 * exp(-x * x * 2.2) * (1. - x);
+  float x = abs(vSide), core = exp(-x * x * 15.) + .045 * exp(-x * x * 2.2) * (1. - x);
   vec3 c = uNeutral ? GRAY : hue(vV);
   float power = uNeutral ? .3 : vF;
   vec3 light = c * (.03 + .55 * power * power + .12 * power) * uBase;
@@ -169,7 +178,7 @@ void main() {
   bg += vec3(.030, .020, .075) * exp(-dot(p - vec2(-.45, .25) - uDrift, p - vec2(-.45, .25) - uDrift) * 5.);
   bg += vec3(.006, .036, .060) * exp(-dot(p - vec2(.5, -.2) - uDrift, p - vec2(.5, -.2) - uDrift) * 5.);
   bg += uWaveColor * uPulse * .05 * exp(-dot(p, p) * 2.);
-  vec4 s = texture(uTex, vU); vec3 c = s.rgb + texture(uBloom, vU).rgb * .16;
+  vec4 s = texture(uTex, vU); vec3 c = s.rgb + texture(uBloom, vU).rgb * .11;
   // Comprime o brilho e mantém a cor: azul e vermelho são o dado.
   float m = max(c.r, max(c.g, c.b)); c = mix(c * (1. - exp(-m * 1.25)) / max(m, 1e-4), 1. - exp(-c * 1.25), .22);
   c = bg * (1. - s.a * .85) + c * (1. - bg * .6);
@@ -181,6 +190,7 @@ export function createScene(canvas, onLost) {
   const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
   if (!gl) return null;
   const float = gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float");
+  const sharper = gl.getExtension("EXT_texture_filter_anisotropic");
   const programs = {};
   try {
     for (const [name, v, f] of [["node", NODE_V, NODE_F], ["link", LINK_V, LINK_F], ["floor", FLOOR_V, FLOOR_F], ["dust", DUST_V, DUST_F], ["down", FULL_V, DOWN_F], ["up", FULL_V, UP_F], ["final", FULL_V, FINAL_F]]) {
@@ -275,7 +285,7 @@ export function createScene(canvas, onLost) {
           if (!m.tex || !m.trace) { if (m.tex) gl.deleteTexture(m.tex); m.tex = gl.createTexture(); }
           m.images = wave; m.trace = [c.wave ? 1 : s.h, s.w, c.wave ? (s.many ? .034 : .02) : .005];
           gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, s.w, s.h, 0, gl.RED, gl.FLOAT, s.data);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, s.wide, s.h, 0, gl.RED, gl.FLOAT, s.data);
           for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
           for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
         } else if (!wave && c.images && m.images !== c.images) {
@@ -284,7 +294,10 @@ export function createScene(canvas, onLost) {
           m.images = s; m.trace = null;
           gl.bindTexture(gl.TEXTURE_2D_ARRAY, m.tex);
           gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R16F, s.w, s.h, c.n, 0, gl.RED, gl.FLOAT, px);
-          for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, k === gl.TEXTURE_MIN_FILTER ? gl.LINEAR : gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, float ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          if (float) gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+          if (sharper) gl.texParameterf(gl.TEXTURE_2D_ARRAY, sharper.TEXTURE_MAX_ANISOTROPY_EXT, 8);
           for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, gl.CLAMP_TO_EDGE);
         }
       }
@@ -299,7 +312,7 @@ export function createScene(canvas, onLost) {
     draw(f) { // f: W, H, scale, view, cam, dist, time, cols, k, sel, turn, grow, wave, floor
       resize(Math.max(2, Math.round(f.W * f.scale)), Math.max(2, Math.round(f.H * f.scale)));
       const { yaw, pitch } = f.cam, w = f.wave;
-      const base = { uSize: [f.W, f.H], uView: [f.view.x, f.view.y, f.view.k], uCam: [Math.cos(yaw), Math.sin(yaw), Math.cos(pitch), Math.sin(pitch)], uDist: f.dist, uTime: f.time };
+      const base = { uSize: [f.W, f.H], uScale: f.scale, uView: [f.view.x, f.view.y, f.view.k], uCam: [Math.cos(yaw), Math.sin(yaw), Math.cos(pitch), Math.sin(pitch)], uDist: f.dist, uTime: f.time };
       gl.bindFramebuffer(gl.FRAMEBUFFER, targets[0].fbo); gl.viewport(0, 0, width, height);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

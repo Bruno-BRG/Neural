@@ -155,7 +155,8 @@ canvas.map { image-rendering: pixelated; display: block; }
 #web-unit { width: 72px; min-height: 32px; padding: 3px 8px; }
 .web-stage { position: relative; flex: 1; min-height: 360px; margin: 8px 0; }
 .web-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-#web-canvas { touch-action: pan-y; cursor: grab; }
+#web-canvas { touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.web-stage.tall #web-canvas { touch-action: pan-y; } /* desenho maior que a tela: o dedo precisa rolar */
 #web-canvas.dragging { cursor: grabbing; }
 #web-links, #web-fx { pointer-events: none; }
 .zoom { position: absolute; right: 0; bottom: 0; display: flex; gap: 4px; }
@@ -318,6 +319,7 @@ svg.chart g:hover > .bar { opacity: .7; }
   .jump { margin-left: 0; }
   .journey { grid-template-columns: minmax(0, 1fr); }
   .journey ol { flex-wrap: wrap; }
+  .zoom button { padding-inline: 10px; white-space: nowrap; }
   .journey-now { justify-content: flex-start; text-align: left; }
   .player { margin: 0 8px 8px; }
   #step, #frame-label, .player label { display: none; }

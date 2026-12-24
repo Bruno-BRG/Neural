@@ -17,10 +17,10 @@ const HOME = { yaw: .62, pitch: .26 }; // câmera da vista 3D
 const LIGHT = { ink: "#eef3fb", soft: "#94a3bb" }; // textos sobre o palco escuro
 const COLORS = { blue: [.2, .55, 1], orange: [1, .42, .07] };
 const fixed = new URLSearchParams(location.search).get("q") === "max"; // ?q=max: sempre na resolução máxima
-// Resolução do desenho, em pixels por ponto da tela. Começa na nitidez natural da tela.
+// Resolução do desenho, em pixels por ponto da tela. Começa acima da nitidez natural da tela.
 function resolution() {
-  const dpr = Math.min(2, devicePixelRatio || 1), steps = [...new Set([Math.max(1, dpr * .8), dpr, Math.max(dpr, 1.5), 2])].sort((a, b) => a - b);
-  return { dpr, steps, start: steps.indexOf(dpr) };
+  const dpr = Math.min(3, devicePixelRatio || 1), steps = [...new Set([dpr * .8, dpr, Math.max(dpr, 2)])];
+  return { dpr, steps, start: steps.length - 1 };
 }
 
 // Com WebGL2, scene.js desenha a rede e o canvas de cima mostra só textos e anéis.
@@ -107,11 +107,12 @@ export function createWeb({ onFocus, onOpen }) {
   }
   const rowHeight = (row) => Math.max(...row.map((c) => cardHeight(c, 3))) + 8;
   // No 3D, `free` é a parte da tela que a rede pode usar, entre os cartões.
-  const plainFree = (H) => ({ top: 74, bottom: H - 46 });
-  let cardsOn = true, noRoom = false, free = { top: 0, bottom: 0 }, fitted = null;
-  const carded = () => layout() === "radial" || (layout() === "space" && cardsOn && cols.some((c) => c.card));
+  const plainFree = (H) => ({ top: Math.min(96, H * .22), bottom: H - Math.min(46, H * .07) });
+  let cardsOn = false, noRoom = false, free = { top: 0, bottom: 0 };
+  // Com a câmera movida, os cartões saem da frente e os nomes acompanham as camadas.
+  const carded = () => layout() === "radial" || (layout() === "space" && cardsOn && (framed || canvas.clientWidth < NARROW) && cols.some((c) => c.card));
   function placeSpaceCards(W, H) {
-    fitted = null; free = plainFree(H); noRoom = false;
+    free = plainFree(H); noRoom = false;
     for (const c of cols) c.card = null;
     if (!cardsOn) return;
     if (W < NARROW) {
@@ -137,7 +138,7 @@ export function createWeb({ onFocus, onOpen }) {
     free = { top: 14, bottom: H - 14 };
   }
   // Enquadra a rede na vista 3D sem passar por baixo dos cartões.
-  function fitSpace(from, W, settle) {
+  function fitSpace(from, W) {
     const v = { x: 0, y: 0, k: 1 }, boxes = cols.map((c) => {
       const b = [Infinity, Infinity, -Infinity, -Infinity];
       for (let i = 0; i < c.n; i++) {
@@ -150,9 +151,8 @@ export function createWeb({ onFocus, onOpen }) {
     const max = Math.min(1.6, (W - 90) / (x1 - x0), (free.bottom - free.top) / (y1 - y0)), mid = (free.top + free.bottom) / 2, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
     const place = (k, cy) => ({ k, x: W / 2 - mx * k, y: cy - my * k }), cards = W < NARROW ? [] : cols.filter((c) => c.card).map((c) => c.card);
     if (!cards.length) return place(max, mid);
-    if (from !== HOME && !settle && fitted) return place(Math.min(max, fitted.k), fitted.cy); // ao girar, a rede só se ajusta aos cartões quando a pessoa solta
     const clear = (k, cy) => { const p = place(k, cy), gap = 16; return boxes.every((b) => cards.every((q) => b[0] * k + p.x > q.x + q.w + gap || b[2] * k + p.x + 6 < q.x - gap || b[1] * k + p.y > q.y + q.h + gap || b[3] * k + p.y < q.y - gap)); };
-    fitted = { k: max * .5, cy: mid };
+    let fitted = { k: max * .5, cy: mid };
     search: for (let k = max; k > max * .5; k *= .97) for (let d = 0; d <= 130; d += 10) for (const cy of [mid - d, mid + d]) if (cy - ((y1 - y0) / 2) * k > 8 && cy + ((y1 - y0) / 2) * k < free.bottom + 6 && clear(k, cy)) { fitted = { k, cy }; break search; }
     return place(fitted.k, fitted.cy);
   }
@@ -185,7 +185,8 @@ export function createWeb({ onFocus, onOpen }) {
   function fitStage() {
     const el = canvas.parentElement, W = canvas.clientWidth, space = layout() === "space", tall = data && (layout() === "radial" || (space && cardsOn)) && W < NARROW && document.fullscreenElement !== el;
     const height = tall ? `${Math.ceil(narrowRows().reduce((a, row) => a + rowHeight(row), 0) + W * (space ? .84 : 1) + (space ? 44 : 10))}px` : "";
-    $("web-cards").hidden = !space || noRoom;
+    $("web-cards").hidden = !space || noRoom; cardsButton();
+    el.classList.toggle("tall", !!tall);
     if (el.style.height !== height) el.style.height = height;
   }
   function drawCards(ctx, color) {
@@ -297,7 +298,7 @@ export function createWeb({ onFocus, onOpen }) {
   function paintNow() { const l = queued; queued = 0; if (l && visible) render(l); }
   const lit = () => hover ?? focus;
   function prepare(ctx) {
-    const el = ctx.canvas, W = canvas.clientWidth, H = canvas.clientHeight, dpr = Math.min(2, devicePixelRatio || 1);
+    const el = ctx.canvas, W = canvas.clientWidth, H = canvas.clientHeight, dpr = Math.min(3, devicePixelRatio || 1);
     const w = Math.round(W * dpr), hh = Math.round(H * dpr);
     if (el.width !== w || el.height !== hh) { el.width = w; el.height = hh; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H); ctx.globalAlpha = 1;
@@ -447,7 +448,7 @@ export function createWeb({ onFocus, onOpen }) {
       return (stage === "data" && !c.depth) || (stage === "loss" && c.depth === last) || (stage === "optimizer" && c.depth) ? beat : 0;
     };
     const x0 = cols.find((c) => !c.depth)?.cx ?? 0, x1 = cols.find((c) => c.depth === last)?.cx ?? 0;
-    scene.draw({ W, H, scale: fixed ? 2 : sharp.steps[level], view, cam: { yaw: cam.yaw, pitch: cam.pitch }, dist: dist(), time: reduced.matches ? 0 : (now / 1000) % 2000,
+    scene.draw({ W, H, scale: fixed ? Math.max(2, sharp.dpr) : sharp.steps[level], view, cam: { yaw: cam.yaw, pitch: cam.pitch }, dist: dist(), time: reduced.matches ? 0 : (now / 1000) % 2000,
       cols: data ? cols : [], k, sel: reduced.matches ? 1 : Math.min(1, (now - growStart) / 220), turn: (turn * Math.PI) / 2, grow: reduced.matches ? 2 : ease(Math.min(1, (now - growStart) / GROW)) * 1.13,
       wave: { pos: wave?.pos, dir: moving ? (back ? -1 : 1) : 0, color, ambient: live ? 1 : 0, pulse: stage === "loss" || stage === "optimizer" ? beat : 0, flash },
       floor: floor && turn > .02 && data ? { x: floor.x, y: floor.y, w: floor.span * .5 + W * .75, d: H * 1.5, alpha: turn, sweep: moving ? mix(x0, x1, wave.pos / Math.max(1, last)) : null } : null });
@@ -455,11 +456,11 @@ export function createWeb({ onFocus, onOpen }) {
   // Mais pontos quando sobra tempo; menos só quando a lentidão continua. Uma travada isolada não conta.
   function adapt(dt, now) {
     if (dt > 250 || document.hidden) { times = []; return; } // a aba estava parada
-    if (sharp.dpr !== Math.min(2, devicePixelRatio || 1)) { sharp = resolution(); level = sharp.start; top = Infinity; times = []; }
+    if (sharp.dpr !== Math.min(3, devicePixelRatio || 1)) { sharp = resolution(); level = sharp.start; top = Infinity; times = []; }
     if (times.push(dt) < 90) return;
     const sorted = times.sort((a, b) => a - b), typical = sorted[45], tail = sorted[72];
     times = [];
-    if (typical > 24 && level > 0) { top = --level; retry = now + patience; patience = Math.min(patience * 2, 240000); }
+    if (typical > (level > 1 ? 24 : 42) && level > 0) { top = --level; retry = now + patience; patience = Math.min(patience * 2, 240000); }
     else if (tail < 19 && level < sharp.steps.length - 1 && (level < top || now > retry)) level++;
   }
   function overlay(now, moving) { // textos e anéis, por cima da luz
@@ -492,9 +493,9 @@ export function createWeb({ onFocus, onOpen }) {
           if (c.names[i].length > 3 && c.n > 1) continue;
           if (c.n === 1) { ctx.textAlign = "center"; ctx.fillText(c.names[i], x, y - c.r * s - 8); continue; }
           const [cx, cy] = project(c.cx, c.cy); ctx.textAlign = "center"; ctx.fillText(c.names[i], mix(x, cx, .42), mix(y, cy, .42) + 5);
-        } else if (c.n === 1) { // saída binária: o nome fica em cima, sem sair da tela
+        } else if (c.n === 1) { // saída binária: a resposta fica embaixo, longe do nome da camada, sem sair da tela
           ctx.textAlign = "center"; const half = ctx.measureText(c.names[i]).width / 2 + 10;
-          ctx.fillText(c.names[i], Math.min(x, canvas.clientWidth - half), y - c.r * s - 12);
+          ctx.fillText(c.names[i], Math.min(x, canvas.clientWidth - half), kind === "space" && !carded() ? y + c.r * s + 24 : y - c.r * s - 12);
         } else { ctx.textAlign = "left"; ctx.fillText(c.names[i], x + c.r * s + 10, y + (best ? 7 : 4.5)); }
       }
     }
@@ -626,6 +627,7 @@ export function createWeb({ onFocus, onOpen }) {
   }
   function note(shown, total) {
     const parts = [`${int(shown)} de ${int(total)} ligações na tela.`];
+    if (!focus) parts.push(`${layout() === "space" ? "Arraste para girar" : "Arraste para mover"} e use a roda ou dois dedos para aproximar.`);
     parts.push(focus ? "Esc ou clique no fundo para soltar a seleção." : "Aponte para um neurônio para ver as ligações dele. Clique para fixar.");
     if (cols.some((c) => c.images)) parts.push("Em convoluções, cada neurônio é um canal.");
     if (cols.some((c) => c.wave?.w > WAVE_SHOWN / 2 || c.rows?.w > WAVE_SHOWN)) parts.push("As placas mostram o começo da onda; clique em uma para ver a onda inteira.");
@@ -859,11 +861,30 @@ export function createWeb({ onFocus, onOpen }) {
   }
   const same = (a, b) => a?.id === b?.id && a?.unit === b?.unit;
   function aim(n) { if (!same(n, hover)) { hover = n; draw(); } }
-  canvas.addEventListener("pointerdown", (e) => { glide = null; drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, cam: { ...cam }, pan: e.shiftKey || layout() !== "space", moved: false }; canvas.setPointerCapture(e.pointerId); });
+  // Quem move a câmera é só a pessoa: a rede gira no lugar, sem mudar de tamanho.
+  const fingers = new Map();
+  const grab = (e) => { drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, cam: { ...cam }, pan: e.shiftKey || e.button === 2 || layout() !== "space", moved: false }; };
+  const spread = () => { const [a, b] = [...fingers.values()]; return { d: Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+  canvas.addEventListener("contextmenu", (e) => { if (layout() === "space") e.preventDefault(); }); // o botão direito desloca
+  canvas.addEventListener("pointerdown", (e) => {
+    glide = null; fingers.set(e.pointerId, { x: e.offsetX, y: e.offsetY }); canvas.setPointerCapture(e.pointerId);
+    if (fingers.size === 1) grab(e); else if (drag) drag.moved = true;
+  });
   canvas.addEventListener("pointermove", (e) => {
+    if (fingers.size === 2 && fingers.has(e.pointerId)) { // dois dedos: aproximam e deslocam
+      const a = spread(); fingers.set(e.pointerId, { x: e.offsetX, y: e.offsetY }); const b = spread();
+      view = zoom(b.d / a.d, b.x, b.y); view.x += b.x - a.x; view.y += b.y - a.y; hideTip(); draw(scene ? 1 : 2);
+      return;
+    }
+    if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
     if (drag) {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (drag.moved || Math.hypot(dx, dy) > 4) { drag.moved = true; canvas.classList.add("dragging"); if (drag.pan) { framed = false; view.x = drag.vx + dx; view.y = drag.vy + dy; } else cam = { yaw: drag.cam.yaw + dx * .006, pitch: Math.max(-.5, Math.min(1.35, drag.cam.pitch + dy * .005)) }; if (!drag.pan && framed) view = home(cam); hideTip(); draw(scene ? 1 : 2); }
+      if (drag.moved || Math.hypot(dx, dy) > 4) {
+        drag.moved = true; canvas.classList.add("dragging"); unframe();
+        if (drag.pan) { view.x = drag.vx + dx; view.y = drag.vy + dy; }
+        else cam = { yaw: drag.cam.yaw + dx * .006, pitch: Math.max(-.5, Math.min(1.35, drag.cam.pitch + dy * .005)) };
+        hideTip(); draw(scene ? 1 : 2);
+      }
       return;
     }
     const n = hit(e);
@@ -873,29 +894,43 @@ export function createWeb({ onFocus, onOpen }) {
     const c = byId.get(n.id);
     showTip(e, num(c.values?.[n.unit]), `${label(c)}, neurônio ${unitName(c, n.unit)}${isOff(c, n.unit) ? ", desligado pelo dropout" : ""}`);
   });
-  canvas.addEventListener("pointerup", (e) => { if (drag && !drag.moved) setFocus(hit(e)); const turned = drag?.moved && !drag.pan && framed; drag = null; if (turned && carded()) travel(home(cam, true)); canvas.classList.remove("dragging"); });
-  canvas.addEventListener("pointercancel", () => { drag = null; canvas.classList.remove("dragging"); });
+  const release = (e, click) => {
+    fingers.delete(e.pointerId);
+    if (click && drag && !drag.moved && !fingers.size) setFocus(hit(e));
+    drag = null;
+    if (fingers.size === 1) { // sobrou um dedo: ele volta a girar, sem salto
+      const [p] = fingers.values(), box = canvas.getBoundingClientRect();
+      grab({ clientX: p.x + box.x, clientY: p.y + box.y }); drag.moved = true;
+    } else canvas.classList.remove("dragging");
+  };
+  canvas.addEventListener("pointerup", (e) => release(e, true));
+  canvas.addEventListener("pointercancel", (e) => release(e, false));
   canvas.addEventListener("pointerleave", () => { hideTip(); aim(null); });
+  function unframe() { if (framed) { framed = false; cardsButton(); } }
   function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
-    framed = false;
+    unframe();
     const k = Math.max(.1, Math.min(20, view.k * f)), r = k / view.k;
     return { k, x: x - (x - view.x) * r, y: y - (y - view.y) * r };
   }
   function travel(to, ms = 380) { if (reduced.matches) view = to; else glide = { from: view, to, start: performance.now(), ms }; draw(); }
-  canvas.addEventListener("wheel", (e) => { if (!e.ctrlKey && !e.metaKey) return; e.preventDefault(); glide = null; view = zoom(Math.exp(-e.deltaY / 250), e.offsetX, e.offsetY); draw(); }, { passive: false });
+  canvas.addEventListener("wheel", (e) => { // a roda aproxima o desenho; a página não rola junto
+    e.preventDefault(); glide = null;
+    view = zoom(Math.exp(-Math.max(-240, Math.min(240, e.deltaY * (e.deltaMode ? 33 : 1))) / (e.ctrlKey ? 120 : 420)), e.offsetX, e.offsetY); draw(scene ? 1 : 2);
+  }, { passive: false });
   $("web-in").onclick = () => travel(zoom(1.4));
   $("web-out").onclick = () => travel(zoom(1 / 1.4));
   // Mostra a rede inteira. Redes muito fundas ficam menores.
-  function home(from = HOME, settle = false) {
-    framed = true;
+  function home() {
+    framed = true; cardsButton();
     if (layout() === "space") {
-      return fitSpace(from, canvas.clientWidth, settle);
+      return fitSpace(HOME, canvas.clientWidth);
     }
     const W = canvas.clientWidth, H = canvas.clientHeight, depth = Math.max(0, ...cols.map((c) => c.depth)) + 1;
     const narrow = layout() === "columns" && W < 640, k = layout() === "columns" ? Math.min(1, (W - (narrow ? 22 : 0)) / (depth * Math.max(STEP, W / depth))) : 1;
     return { k, x: 0, y: narrow ? Math.max(H * (1 - k) - 8, 0) : (H * (1 - k)) / 2 }; // no celular, o espaço de cima fica para os nomes
   }
-  $("web-cards").onclick = () => { cardsOn = !cardsOn; $("web-cards").setAttribute("aria-pressed", cardsOn); size = ""; draw(); };
+  function cardsButton() { $("web-cards").setAttribute("aria-pressed", cardsOn && (framed || canvas.clientWidth < NARROW)); }
+  $("web-cards").onclick = () => { cardsOn = $("web-cards").getAttribute("aria-pressed") !== "true"; size = ""; draw(); };
   $("web-fit").onclick = () => { if (layout() === "space") cam = { ...HOME }; travel(home()); };
   const stage = canvas.parentElement;
   $("web-full").hidden = !stage.requestFullscreen;

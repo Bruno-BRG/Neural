@@ -106,9 +106,15 @@ function waveTop(m) {
 const shownPoints = (m, many) => Math.min(m.w, many ? WAVE_SHOWN / 2 : WAVE_SHOWN);
 // Ondas como números de -1 a 1, uma linha por canal. A placa de vídeo desenha o traço, nítido em qualquer zoom.
 export function waveData(m, many = m.n > 30) {
-  const px = pixels(m), w = shownPoints(m, many), top = waveTop(m), data = new Float32Array(w * m.n);
-  for (let k = 0; k < m.n; k++) for (let i = 0; i < w; i++) data[k * w + i] = clip((m.lo + (px[k * m.w + i] / 255) * (m.hi - m.lo)) / top);
-  return { data, w, h: m.n, many };
+  const px = pixels(m), w = shownPoints(m, many), top = waveTop(m), widths = [w];
+  while (widths.length < 5) widths.push(Math.ceil(widths.at(-1) / 2)); // versões mais lisas, lado a lado
+  const wide = widths.reduce((a, b) => a + b), data = new Float32Array(wide * m.n);
+  for (let k = 0; k < m.n; k++) for (let i = 0; i < w; i++) data[k * wide + i] = clip((m.lo + (px[k * m.w + i] / 255) * (m.hi - m.lo)) / top);
+  for (let k = 0; k < m.n; k++) for (let l = 1, from = k * wide; l < widths.length; from += widths[l - 1], l++) {
+    const n = widths[l - 1];
+    for (let i = 0; i < widths[l]; i++) data[from + n + i] = (data[from + 2 * i] + data[from + Math.min(n - 1, 2 * i + 1)]) / 2;
+  }
+  return { data, w, wide, h: m.n, many };
 }
 const clip = (v) => Math.max(-1, Math.min(1, v));
 export function waveImages(m) {

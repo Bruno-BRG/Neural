@@ -101,6 +101,10 @@ aside > * { flex: none; }
 .knob input:not([type="checkbox"]), .knob select { width: 100%; min-width: 0; }
 .knob.check { display: flex; align-items: center; align-self: end; gap: 7px; min-height: 34px; }
 .knob input:user-invalid { border-color: var(--error); }
+.knob.full, .fold { grid-column: 1 / -1; }
+.fold { border-top: 1px solid var(--grid); padding-top: 8px; }
+.fold summary { cursor: pointer; font-size: 13.5px; font-weight: 600; min-height: 26px; }
+.fold[open] summary { margin-bottom: 6px; }
 #knob-note { margin-top: 10px; }
 #knobs .row { margin-top: 12px; }
 .round { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; width: 100%; padding: 5px 8px; border: 0; background: none; text-align: left; font-size: 13px; }
@@ -246,7 +250,8 @@ svg.chart g:hover > .bar { opacity: .7; }
 .cmp .rail i { position: absolute; left: 0; top: 1px; height: 10px; border-radius: 0 4px 4px 0; background: var(--blue); transition: width .3s var(--ease), left .3s var(--ease); }
 .cmp .rail.log::before { content: ""; position: absolute; left: 0; right: 0; top: 5.5px; height: 1px; background: var(--grid); }
 .cmp .rail.log i { width: 10px; border-radius: 50%; margin-left: -5px; }
-#pred-bars .cmp { grid-template-columns: var(--label) minmax(0, 1fr) 62px; }
+#pred-members h3 { margin: 14px 0 4px; }
+#pred-bars .cmp, #pred-members .cmp { grid-template-columns: var(--label) minmax(0, 1fr) 62px; }
 .cmp-scale { display: flex; justify-content: space-between; margin: 4px 76px 0 118px; }
 
 /* ---------- teste ---------- */
@@ -254,6 +259,15 @@ svg.chart g:hover > .bar { opacity: .7; }
 #draw { width: 100%; display: block; border-radius: 12px; touch-action: none; cursor: crosshair; image-rendering: pixelated; background: #000; }
 #draw-help { position: absolute; inset: 0; display: grid; place-items: center; color: #b9c0c5; font-size: 16px; pointer-events: none; transition: opacity .2s; }
 .pad.used #draw-help { opacity: 0; }
+.knob output { color: var(--ink); font-weight: 600; }
+.knob input[type="range"] { margin: 6px 0; }
+#pick { margin-bottom: 10px; }
+#window-area { margin-top: 8px; }
+#window-note, #window-own, #edit { margin-top: 10px; }
+#edit p { margin: 10px 0 6px; }
+.chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; }
+.chips button { padding: 3px 4px; min-height: 30px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chips button[aria-pressed="false"] { color: var(--ink-2); background: none; border-style: dashed; text-decoration: line-through; }
 .row { display: flex; gap: 8px; }
 .row button { flex: 1; }
 .hero { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }

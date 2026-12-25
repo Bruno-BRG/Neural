@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neural-watch"
-version = "0.2.0"
+version = "0.3.0"
 description = "Veja uma rede neural por dentro, em tempo real, no treino e na inferência."
 readme = "README.md"
 requires-python = ">=3.10"

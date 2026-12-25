@@ -90,9 +90,36 @@
       <div id="draw-area">
         <div class="pad"><canvas id="draw" aria-label="Área de desenho"></canvas><span id="draw-help">Desenhe aqui</span></div>
       </div>
+      <div class="knobs" id="pick">
+        <label class="knob"><span id="pick-class-name">Classe</span><select id="pick-class"></select></label>
+        <label class="knob"><span>Amostra nº</span><input type="number" id="pick-index" min="0" step="1" placeholder="qualquer"></label>
+      </div>
       <div class="row">
         <button type="button" id="clear">Limpar</button>
         <button type="button" id="sample">Amostra aleatória</button>
+      </div>
+      <div id="window-area" hidden>
+        <div class="row">
+          <button type="button" id="window-open">Abrir janela</button>
+          <button type="button" id="window-save" title="Baixa a amostra atual em CSV, para mudar e abrir de novo">Baixar janela</button>
+          <input type="file" id="window-file" accept=".csv,.tsv,.txt,text/csv,text/plain" aria-label="Arquivo da janela" hidden>
+        </div>
+        <p class="muted" id="window-note"></p>
+        <div id="window-own" hidden>
+          <label class="knob"><span>Começo da janela <output id="window-start-value"></output></span><input type="range" id="window-start" min="0" value="0"></label>
+          <label class="knob check"><input type="checkbox" id="window-prepare" checked><span>Preparar como no treino</span></label>
+        </div>
+        <details class="fold" id="edit">
+          <summary>Mudar a entrada</summary>
+          <div class="knobs">
+            <label class="knob"><span>Volume <output id="edit-gain-value"></output></span><input type="range" id="edit-gain" min="0" max="3" step="0.1" value="1"></label>
+            <label class="knob"><span>Ruído <output id="edit-noise-value"></output></span><input type="range" id="edit-noise" min="0" max="3" step="0.1" value="0"></label>
+            <label class="knob full"><span>Deslocar no tempo <output id="edit-shift-value"></output></span><input type="range" id="edit-shift" step="1" value="0"></label>
+          </div>
+          <p class="muted">Clique em um canal para desligar.</p>
+          <div class="chips" id="edit-channels" role="group" aria-label="Canais ligados"></div>
+          <button type="button" id="edit-reset" class="wide">Voltar ao original</button>
+        </details>
       </div>
       <p id="play-error" class="error" role="alert" hidden></p>
     </section>
@@ -100,6 +127,7 @@
       <div class="panel-head"><h2>Previsão</h2><span class="muted" id="pred-note"></span></div>
       <p class="hero"><b id="pred-top"></b> <span id="pred-sure"></span></p>
       <div id="pred-bars"></div>
+      <div id="pred-members"></div>
     </section>
     <section class="panel" id="metrics">
       <div class="panel-head"><h2>Métricas</h2></div>

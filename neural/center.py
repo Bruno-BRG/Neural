@@ -1,6 +1,7 @@
 """Centro de controle: a tela inicia, para e refaz o treino, com os parâmetros que a pessoa escolher."""
 
 import gc
+import math
 import time
 import traceback
 import webbrowser
@@ -92,6 +93,11 @@ class Studio:
                                       **{**self.options, **options})
         return self.watcher
 
+    def _size(self):
+        """Quantidade de pesos do modelo, para comparar os treinos."""
+        info = self.watcher._params() if self.watcher else {}
+        return sum(math.prod(shape) for shape, _ in info.values()) or None
+
     def _round(self, params):
         """Um treino, do começo ao fim. Um erro nele não derruba o centro de controle."""
         store = self.store
@@ -104,7 +110,8 @@ class Studio:
             store.paused, store.allowed, store.state = False, 0, "running"
             store.progress = {"phase": "prepare"}
             store.rounds = [*store.rounds, {"n": store.round, "state": "running", "params": params,
-                                            "results": {}, "seconds": None}][-knobs.MAX_ROUNDS:]
+                                            "results": {}, "seconds": None,
+                                            "size": None}][-knobs.MAX_ROUNDS:]
             store.cond.notify_all()
         print(f"Treino {store.round}: {Params(store)}", flush=True)
         start, state, error = time.monotonic(), "finished", None
@@ -126,7 +133,7 @@ class Studio:
                                   "eta": None}
                 store.rounds = [*store.rounds[:-1], {
                     "n": store.round, "state": state, "params": store.params, "results": results,
-                    "seconds": time.monotonic() - start}]
+                    "seconds": time.monotonic() - start, "size": self._size()}]
                 store.cond.notify_all()
         print(f"Treino {store.round}: " + {"finished": "concluído.", "stopped": "parado.",
                                            "error": "parou com erro."}[state], flush=True)

@@ -95,6 +95,8 @@ function setMode(mode) {
   const last = frames().at(-1);
   st.frame = null; st.detail = null;
   $("metrics").hidden = mode !== "train";
+  // Na inferência, o resultado e os testes ficam no topo, antes do centro de controle.
+  document.querySelector("aside").prepend(...(mode === "infer" ? ["prediction", "playground", "neuron", "studio"] : ["studio", "neuron", "playground", "prediction"]).map($));
   fillCompare(); renderStatus();
   if (last) show(last); else renderEmpty();
 }
@@ -443,7 +445,9 @@ function renderPrediction() {
   const p = st.frame.prediction, info = st.frame.info;
   $("prediction").hidden = !p || st.mode !== "infer";
   if ($("prediction").hidden) return;
-  $("pred-note").textContent = info?.label != null ? `Amostra ${info.index}, classe correta: ${info.label}`
+  const name = info?.own ? "Sua janela" : `Amostra ${info?.index}`;
+  $("pred-note").textContent = info?.own && info.label == null ? `${name}${info.edited ? ", mudada" : ""}`
+    : info?.label != null ? `${name}${info.edited ? " mudada" : ""}, classe correta: ${info.label} (${info.label === p[0][0] ? "acertou" : "errou"})`
     : st.frame.origin === "model" ? "Primeira amostra do lote" : "Probabilidades da saída";
   const top = p[0][0];
   $("pred-top").textContent = top; $("pred-top").className = String(top).length > 4 ? "long" : "";
@@ -455,11 +459,21 @@ function renderPrediction() {
     if (name === top) el.style.fontWeight = 650;
     return el;
   }));
+  // neural.team: a mesma classe em todas as redes, para ver quem concorda.
+  const members = st.frame.members ?? [];
+  $("pred-members").style.setProperty("--label", $("pred-bars").style.getPropertyValue("--label"));
+  $("pred-members").replaceChildren(...(members.length ? [h("h3", { textContent: `Cada rede: chance de ${top}` }), ...members.map(([net, list]) => {
+    const v = list.find(([k]) => k === top)?.[1], bar = h("i");
+    bar.style.width = `${(v ?? 0) * 100}%`;
+    return h("div", { className: "cmp" }, h("span", { textContent: net, title: net }), h("span", { className: "rail" }, bar), h("span", { textContent: v == null ? "–" : `${num(+(v * 100).toFixed(1))}%` }));
+  })] : []));
 }
 
 // ================= área de teste =================
-let play = null, drawing = false, sending = false, again = false, last = null;
+let play = null, playKey = "", drawing = false, sending = false, again = false, last = null;
 function setupPlayground(cfg) {
+  const key = JSON.stringify(cfg);
+  if (key !== playKey) { playKey = key; setupTest(cfg); }
   if (play) return;
   play = cfg;
   $("draw-area").hidden = $("clear").hidden = !cfg.image;
@@ -491,7 +505,7 @@ function drawPixels() {
   play.px.forEach((v, i) => img.data.set([v * 255, v * 255, v * 255, 255], i * 4));
   ctx.putImageData(img, 0, 0);
 }
-async function infer(body, animate = false) {
+async function infer(body, animate = body.animate) {
   if (sending) { again = body; return; } // guarda só o pedido mais novo
   sending = true;
   try {
@@ -499,13 +513,148 @@ async function infer(body, animate = false) {
     $("play-error").hidden = true;
     st.live = false; // mantém o resultado na tela mesmo se chegar outra inferência
     for (let i = 0; i < 40 && !st.frames.has(seq); i++) await new Promise((r) => setTimeout(r, 25));
-    if (st.frames.has(seq) && st.mode === "infer") show(st.frames.get(seq), animate);
+    if (st.frames.has(seq) && st.mode === "infer") {
+      const f = st.frames.get(seq);
+      show(f, animate);
+      if (f.info?.index != null && !again) { // as mudanças seguintes valem para esta mesma amostra
+        test.index = f.info.index;
+        if (document.activeElement !== $("pick-index")) $("pick-index").value = f.info.index;
+      }
+    }
   } catch (e) { $("play-error").textContent = e.message; $("play-error").hidden = false; }
   sending = false;
   if (again) { const next = again; again = false; infer(next); }
 }
 $("clear").onclick = () => { play.px.fill(0); $("draw").parentElement.classList.remove("used"); drawPixels(); };
-$("sample").onclick = () => infer({}, true);
+$("sample").onclick = () => { closeWindow(); test.index = null; runTest(true); };
+
+// ---------- amostra, janela própria e mudanças na entrada ----------
+const EDIT = { gain: 1, noise: 0, shift: 0 };
+const test = { cfg: null, index: null, own: null, off: new Set() };
+function setupTest(cfg) {
+  test.cfg = cfg; test.index = null; test.own = null; test.off.clear();
+  $("pick").hidden = !cfg.samples || !("window" in cfg); // um pacote antigo não aceita escolher a classe
+  $("pick-class").replaceChildren(h("option", { value: "", textContent: "Qualquer uma" }), ...(cfg.labels ?? []).map((name, i) => h("option", { value: i, textContent: name })));
+  $("pick-class").parentElement.hidden = !cfg.labels;
+  $("pick-index").max = Math.max(0, cfg.samples - 1); $("pick-index").value = "";
+  $("window-area").hidden = !cfg.window;
+  if (!cfg.window) return;
+  $("edit-shift").min = -(cfg.window.length >> 1); $("edit-shift").max = cfg.window.length >> 1;
+  $("window-prepare").parentElement.hidden = !cfg.window.prepare;
+  $("edit-channels").replaceChildren(...cfg.window.channels.map((name, i) => h("button", { type: "button", textContent: name, title: name, "aria-pressed": true, onclick: (e) => {
+    if (!test.off.delete(i)) test.off.add(i);
+    e.currentTarget.setAttribute("aria-pressed", !test.off.has(i));
+    runTest();
+  } })));
+  resetEdit(); renderWindow();
+}
+function renderWindow() {
+  const { own } = test, { channels, length } = test.cfg.window;
+  $("pick-class-name").textContent = own ? "Classe correta" : "Classe";
+  $("pick-class").options[0].textContent = own ? "Não sei" : "Qualquer uma";
+  $("window-own").hidden = !own;
+  $("window-start").parentElement.hidden = !own || own.data[0].length === length;
+  $("window-save").disabled = !!own;
+  $("window-start-value").textContent = own ? int(+$("window-start").value) : "";
+  $("window-note").textContent = own ? `${own.name}: ${int(own.data[0].length)} valores em cada canal.`
+    : `Uma janela sua, em CSV: ${int(channels.length)} canais e pelo menos ${int(length)} valores em cada um.`;
+}
+function closeWindow() {
+  if (!test.own) return;
+  test.own = null; $("pick-class").value = ""; renderWindow();
+}
+function renderEdit() {
+  const shift = +$("edit-shift").value;
+  $("edit-gain-value").textContent = `${num(+$("edit-gain").value)}×`;
+  $("edit-noise-value").textContent = `${num(+$("edit-noise").value)}×`;
+  $("edit-shift-value").textContent = `${shift > 0 ? "+" : ""}${int(shift)}`;
+}
+function resetEdit() {
+  for (const [k, v] of Object.entries(EDIT)) $(`edit-${k}`).value = v;
+  test.off.clear();
+  for (const b of $("edit-channels").children) b.setAttribute("aria-pressed", true);
+  renderEdit();
+}
+function runTest(animate = false) {
+  const label = $("pick-class").value === "" ? null : +$("pick-class").value, body = { animate };
+  if (test.own) {
+    const at = +$("window-start").value;
+    body.window = test.own.data.map((row) => row.slice(at, at + test.cfg.window.length));
+    body.ready = !$("window-prepare").checked;
+    if (label != null) body.label = label;
+  } else if (test.index != null) body.index = test.index;
+  else if (label != null) body.label = label;
+  if (test.cfg.window) {
+    const edit = Object.fromEntries(Object.keys(EDIT).map((k) => [k, +$(`edit-${k}`).value]));
+    if (test.off.size || Object.entries(EDIT).some(([k, v]) => edit[k] !== v)) body.edit = { ...edit, off: [...test.off] };
+  }
+  infer(body);
+}
+$("pick-class").onchange = () => { if (!test.own) test.index = null; runTest(true); };
+$("pick-index").onchange = (e) => {
+  if (!e.target.reportValidity()) return;
+  closeWindow(); test.index = e.target.value === "" ? null : +e.target.value;
+  if (test.index != null) $("pick-class").value = "";
+  runTest(true);
+};
+for (const k of Object.keys(EDIT)) $(`edit-${k}`).oninput = () => { renderEdit(); runTest(); };
+$("edit-reset").onclick = () => { resetEdit(); runTest(); };
+$("window-start").oninput = () => { renderWindow(); runTest(); };
+$("window-prepare").onchange = () => runTest();
+$("window-open").onclick = () => $("window-file").click();
+$("window-file").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = ""; // o mesmo arquivo pode ser aberto de novo depois de uma mudança
+  if (!file) return;
+  try {
+    if (file.size > 60 * 2 ** 20) throw new Error("O arquivo é grande demais. O limite é 60 MB.");
+    const text = await file.text(), data = readWindow(text, test.cfg.window);
+    test.own = { name: file.name, data }; test.index = null;
+    $("pick-index").value = ""; $("pick-class").value = "";
+    $("window-start").max = data[0].length - test.cfg.window.length; $("window-start").value = 0;
+    $("window-prepare").checked = !text.startsWith(READY);
+    renderWindow(); runTest(true);
+  } catch (err) { $("play-error").textContent = err.message; $("play-error").hidden = false; }
+};
+const READY = "# neural: janela pronta";
+$("window-save").onclick = async () => {
+  try {
+    if (test.index == null) throw new Error("Escolha uma amostra primeiro.");
+    const { window: rows } = await post("api/infer", { index: test.index, export: true });
+    const lines = [READY, test.cfg.window.channels.join(","), ...rows[0].map((_, t) => rows.map((r) => +r[t].toPrecision(7)).join(","))];
+    const a = h("a", { href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })), download: `janela-${test.index}.csv` });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    $("play-error").hidden = true;
+  } catch (err) { $("play-error").textContent = err.message; $("play-error").hidden = false; }
+};
+// Texto -> [canais][tempo]. Aceita canais em linhas ou em colunas, com ou sem nomes.
+function readWindow(text, { channels, length }) {
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim() && !l.startsWith("#"));
+  if (!lines.length) throw new Error("O arquivo está vazio.");
+  const sep = [";", "\t", ","].find((c) => lines[0].includes(c)) ?? /\s+/;
+  let cells = lines.map((l) => (typeof sep === "string" ? l : l.trim()).split(sep).map((v) => v.trim().replace(/^"(.*)"$/, "$1")));
+  const value = (v) => (v === "" ? NaN : +(sep === "," ? v : v.replace(",", ".")));
+  const flip = (m) => m[0].map((_, i) => m.map((r) => r[i]));
+  if (cells.some((r) => r.length !== cells[0].length)) throw new Error("As linhas do arquivo têm tamanhos diferentes.");
+  const norm = (v) => v.toLowerCase().replace(/\.+$/, ""), wanted = channels.map(norm);
+  const named = (list) => { const have = list.map(norm); return wanted.every((c) => have.includes(c)) ? wanted.map((c) => have.indexOf(c)) : null; };
+  let pick = named(cells[0]);
+  if (pick) cells = flip(cells.slice(1));
+  else if ((pick = named(cells.map((r) => r[0])))) cells = cells.map((r) => r.slice(1));
+  if (pick) {
+    cells = pick.map((i) => cells[i]);
+    if (Number.isNaN(value(cells[0]?.[0] ?? ""))) cells = cells.map((r) => r.slice(1)); // canto da tabela com nomes dos dois lados
+  } else {
+    if (cells[0].some((v, i) => i && Number.isNaN(value(v)))) cells.shift();
+    if (cells.length && cells.every((r) => Number.isNaN(value(r[0])))) cells = cells.map((r) => r.slice(1));
+    if (cells.length !== channels.length && cells[0]?.length === channels.length) cells = flip(cells);
+  }
+  if (cells.length !== channels.length) throw new Error(`O arquivo deve ter ${channels.length} canais, em linhas ou em colunas.`);
+  const data = cells.map((r) => r.map(value));
+  if (data[0].length < length) throw new Error(`A janela precisa de ${length} valores em cada canal. O arquivo tem ${data[0].length}.`);
+  if (data.some((r) => r.some((v) => !Number.isFinite(v)))) throw new Error("O arquivo tem um valor que não é número.");
+  return data;
+}
 
 // ================= linha do tempo =================
 function renderTimeline() {
@@ -551,7 +700,7 @@ function field(k) {
     if (k.min != null) el.min = k.min;
     if (k.max != null) el.max = k.max;
   }
-  el.addEventListener("input", () => { if (read(el) === st.status.params[k.name]) dirty.delete(k.name); else dirty.add(k.name); renderKnobNote(); });
+  el.addEventListener("input", () => { if (read(el) === st.status.params[k.name]) dirty.delete(k.name); else dirty.add(k.name); renderKnobNote(); showKnobs(); });
   if (k.live) el.addEventListener("change", async () => {
     if (st.status.state !== "running" || !el.reportValidity()) return;
     if (await studio({ params: { [k.name]: read(el) } })) { dirty.delete(k.name); renderKnobNote(); }
@@ -559,6 +708,23 @@ function field(k) {
   const text = h("span", { textContent: k.label });
   return h("label", { className: `knob${k.kind === "bool" ? " check" : ""}`, title: live }, ...(k.kind === "bool" ? [el, text] : [text, el]));
 }
+// Os parâmetros ficam em grupos. Um com `when` só aparece quando o outro tem o valor certo.
+function knobGroups(knobs) {
+  const names = [...new Set(knobs.map((k) => k.group ?? null))];
+  return names.flatMap((name, i) => {
+    const list = knobs.filter((k) => (k.group ?? null) === name).map(field);
+    return name == null ? list : [h("details", { className: "fold", open: i < 2 }, h("summary", { textContent: name }), h("div", { className: "knobs" }, ...list))];
+  });
+}
+function showKnobs(on = !st.disconnected && st.status.online !== false) {
+  const now = Object.fromEntries(fields().map((el) => [el.name, read(el)]));
+  for (const k of st.status.knobs) {
+    const el = $(`knob-${k.name}`), hidden = !!k.when && !k.when[1].includes(now[k.when[0]]);
+    el.parentElement.hidden = hidden; el.disabled = !on || hidden;
+  }
+  for (const g of $("knob-list").querySelectorAll(".fold")) g.hidden = [...g.querySelectorAll(".knob")].every((x) => x.hidden);
+}
+$("knob-list").addEventListener("invalid", (e) => { const g = e.target.closest("details"); if (g) g.open = true; }, true); // sem isso, o aviso do navegador não aparece
 async function studio(body) {
   try { st.status = await post("api/control", body); $("studio-error").hidden = true; renderStatus(); return true; }
   catch (e) { waiting = null; $("studio-error").textContent = e.message; $("studio-error").hidden = false; renderStatus(); return false; }
@@ -575,10 +741,10 @@ function renderStudio() {
   $("studio").hidden = !v.knobs || v.readonly;
   if ($("studio").hidden) return;
   const key = JSON.stringify(v.knobs), on = !st.disconnected && v.online !== false, running = v.state === "running";
-  if (key !== knobKey) { knobKey = key; dirty.clear(); $("knob-list").replaceChildren(...v.knobs.map(field)); }
+  if (key !== knobKey) { knobKey = key; dirty.clear(); $("knob-list").replaceChildren(...knobGroups(v.knobs)); }
   if (waiting && (v.round > waiting.round || waiting.stop && !running || Date.now() - waiting.since > 20000)) waiting = null;
   if (!waiting) write(Object.fromEntries(Object.entries(v.params).filter(([k]) => !dirty.has(k) && document.activeElement?.name !== k)));
-  for (const el of fields()) el.disabled = !on;
+  showKnobs(on);
   $("start").disabled = !on || !!waiting; $("halt").disabled = !on || !running || !!waiting; $("halt").hidden = !running;
   $("start").textContent = running ? "Parar e refazer" : v.round ? "Refazer treino" : "Iniciar treino";
   $("studio-state").textContent = !on ? "Desconectado" : waiting ? (waiting.stop ? "Parando…" : "Começando…") : running ? (v.paused ? "Em pausa" : "Treinando") : "Pronto";
@@ -596,9 +762,9 @@ function renderRounds() {
     const goal = v.goal && r.results[v.goal] != null ? v.goal : Object.keys(r.results)[0], params = varied.map((k) => `${k.label} ${show1(r.params[k.name])}`);
     const el = h("button", { type: "button", className: "round", title: "Copiar estes parâmetros para o formulário", onclick: () => {
       write(r.params); for (const k of v.knobs) if (r.params[k.name] !== st.status.params[k.name]) dirty.add(k.name); else dirty.delete(k.name);
-      renderKnobNote();
+      renderKnobNote(); showKnobs();
     } }, h("b", { textContent: `Treino ${r.n}` }), h("span", { textContent: r.state === "running" ? "agora" : goal ? `${goal} ${num(r.results[goal])}` : "" }),
-      h("span", { className: "muted", textContent: [...params, r.seconds != null ? clock(r.seconds) : "", END[r.state]].filter(Boolean).join(" · ") || "Parâmetros atuais" }));
+      h("span", { className: "muted", textContent: [...params, r.size ? `${int(r.size)} pesos` : "", r.seconds != null ? clock(r.seconds) : "", END[r.state]].filter(Boolean).join(" · ") || "Parâmetros atuais" }));
     if (r.n === v.round) el.setAttribute("aria-current", "true");
     return el;
   })] : []));

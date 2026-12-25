@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from . import summary, torch_weights
+from .multi import Team
 from .torch_weights import to_float, to_numpy
 from .tracer import PASSTHROUGH, OpMode, tensors
 from .watcher import Watcher
@@ -134,7 +135,8 @@ class TorchWatcher(Watcher):
                 return
             if rec.mode == "train" and out.requires_grad:
                 out.register_hook(lambda g: self._mark_backward(rec))
-            self._end_forward(rec, rec.tags.sources(tensors(output)), TorchArray(out))
+            self._end_forward(rec, rec.tags.sources(tensors(output)), TorchArray(out),
+                              self._members())
         # Script só de inferência: pausa e velocidade controlam cada chamada.
         if self._origin == "model" and self.store.step == 0 and not self._forwarded:
             self._gate()
@@ -268,6 +270,14 @@ class TorchWatcher(Watcher):
                 group["lr"] = value
 
     # ================= testes =================
+    def _numpy(self, x):
+        return to_numpy(x) if torch.is_tensor(x) else super()._numpy(x)
+
+    def _members(self):
+        if not isinstance(self.model, Team) or len(self.model.outputs) < 2:
+            return {}
+        return {name: TorchArray(t) for name, t in self.model.outputs.items()}
+
     def _drawing(self, pixels, shape, preprocess):
         x = torch.from_numpy(pixels)[None].expand(*shape).clone()
         return preprocess(x) if preprocess else x

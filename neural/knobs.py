@@ -7,11 +7,17 @@ MAX_KNOBS, MAX_ROUNDS = 40, 50
 
 
 class Param:
-    """Valor padrão e limites de um parâmetro. Crie com `neural.param`."""
+    """Valor padrão e limites de um parâmetro. Crie com `neural.param`.
 
-    def __init__(self, value, min=None, max=None, *, choices=None, label=None, live=False):
+    group: título da parte da tela em que ele fica.
+    when:  {outro parâmetro: [valores]}. A tela só mostra este quando o outro tem um desses valores.
+    """
+
+    def __init__(self, value, min=None, max=None, *, choices=None, label=None, live=False,
+                 group=None, when=None):
         self.value, self.min, self.max = value, min, max
         self.choices, self.label, self.live = choices, label, live
+        self.group, self.when = group, when
 
 
 def describe(params):
@@ -30,7 +36,12 @@ def describe(params):
             raise ValueError(f"{name}: use um número, True, False ou choices=[...].")
         knob = {"name": name, "label": str(p.label or name), "kind": kind, "min": p.min,
                 "max": p.max, "choices": [str(c) for c in p.choices] if p.choices else None,
-                "live": bool(p.live)}
+                "live": bool(p.live), "group": str(p.group) if p.group else None, "when": None}
+        if p.when:
+            (other, values), = p.when.items()
+            if other not in params:
+                raise ValueError(f"{name}: `when` usa um parâmetro que não existe: {other}.")
+            knob["when"] = [other, list(values)]
         knob["default"] = convert(knob, p.value)
         out.append(knob)
     return out
@@ -88,6 +99,12 @@ def _number(v):
     return None if v is None else float(v)
 
 
+def _when(rule):
+    name, values = rule
+    return [str(name)[:60], [v if isinstance(v, (bool, int, float)) else str(v)[:60]
+                             for v in values[:50]]]
+
+
 def load_knobs(items):
     if items is None:
         return None
@@ -97,7 +114,9 @@ def load_knobs(items):
         knob = {"name": str(k["name"])[:60], "label": str(k["label"])[:60], "kind": kind,
                 "min": _number(k.get("min")), "max": _number(k.get("max")),
                 "choices": [str(c)[:60] for c in k["choices"][:50]] if kind == "choice" else None,
-                "live": bool(k.get("live"))}
+                "live": bool(k.get("live")),
+                "group": str(k["group"])[:60] if k.get("group") else None,
+                "when": _when(k["when"]) if k.get("when") else None}
         out.append({**knob, "default": convert(knob, k["default"])})
     return out
 
@@ -117,5 +136,6 @@ def load_progress(p):
 
 def load_rounds(rounds):
     return [{"n": int(r["n"]), "state": str(r["state"])[:20], "params": load_values(r["params"]),
-             "results": load_values(r.get("results")), "seconds": _number(r.get("seconds"))}
+             "results": load_values(r.get("results")), "seconds": _number(r.get("seconds")),
+             "size": int(r["size"]) if r.get("size") else None}
             for r in (rounds or [])[-MAX_ROUNDS:]]

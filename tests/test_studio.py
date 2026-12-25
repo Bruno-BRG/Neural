@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 import neural
-from neural.studio import Studio
+from neural.center import Studio
 from tests.test_hub import Browser, connect, site, until  # noqa: F401
 
 X, Y = torch.randn(24, 4), torch.randint(0, 3, (24,))

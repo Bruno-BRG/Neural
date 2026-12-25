@@ -17,6 +17,7 @@ from .store import Store
 from .web import WebBuilder
 
 VANISHING, EXPLODING = 1e-7, 1e2
+WINDOW_ROWS, WINDOW_VALUES = 256, 200_000  # maior janela que a tela aceita
 SATURATING = {"sigmoid": (0.0, 1.0), "tanh": (-1.0, 1.0)}
 
 
@@ -62,7 +63,7 @@ class Pass:
         self.calls = {}
         self.scopes = []
         self.open = True
-        self.output = None
+        self.output = self.members = None
         self.overhead = self.backward_overhead = 0.0
         self.t_start = self.t_forward = self.t_backward = None
         self.phases = {}
@@ -160,6 +161,14 @@ class Watcher:
         """Executa o modelo em inferência com uma amostra."""
         raise NotImplementedError
 
+    def _numpy(self, x):
+        """Uma amostra em NumPy."""
+        return np.asarray(x)
+
+    def _members(self):
+        """{nome: Array} com a resposta de cada rede, em um modelo de `neural.team`."""
+        return {}
+
     def _image_size(self, shape):
         """(canais, altura, largura)"""
         return tuple(shape)
@@ -216,21 +225,39 @@ class Watcher:
                 self._last_notice = now
                 self.store.cond.notify_all()
 
-    def playground(self, image_shape=None, preprocess=None, samples=None):
+    def playground(self, image_shape=None, preprocess=None, samples=None, window=None):
         """Permite testar o modelo na interface.
 
         image_shape: formato da entrada para desenhar. PyTorch: (C, H, W). Keras: (H, W, C)
                      ou (H, W). Os pixels vão de 0 a 1.
         preprocess:  função aplicada ao desenho antes do modelo.
-        samples:     sequência de (entrada, classe), por exemplo o conjunto de teste.
+        samples:     sequência de (entrada, classe), por exemplo o conjunto de teste. Com sinais
+                     [canais, tempo], a tela também aceita uma janela sua e muda a entrada.
+        window:      função aplicada à janela da pessoa, [canais, tempo] em NumPy, antes do modelo.
+                     Use para filtrar e ajustar a escala como no treino.
         """
         if image_shape is None and samples is None:
             raise ValueError("Informe image_shape, samples ou os dois.")
-        self._play = (image_shape, preprocess, samples)
+        self._play = (image_shape, preprocess, samples, window)
+        self._window = self._window_of(samples) if samples is not None and len(samples) else None
         self.store.set(playground={
             "image": list(self._image_size(image_shape)) if image_shape else None,
-            "samples": len(samples) if samples is not None else 0})
+            "samples": len(samples) if samples is not None else 0,
+            "labels": self.labels, "window": self._window and {
+                "channels": self._window[1], "length": self._window[0][1],
+                "prepare": window is not None}})
         return self
+
+    def _window_of(self, samples):
+        """((canais, tempo), nomes dos canais, formato da amostra), ou None se ela não é um sinal."""
+        full = self._numpy(samples[0][0]).shape
+        shape = tuple(d for d in full if d != 1)
+        if len(shape) != 2 or shape[0] > WINDOW_ROWS or math.prod(shape) > WINDOW_VALUES:
+            return None
+        named = self.inputs is not None and len(self.inputs) == shape[0]
+        if not named and shape[1] < 4 * shape[0]:  # parece uma imagem
+            return None
+        return shape, self.inputs if named else [f"Canal {i + 1}" for i in range(shape[0])], full
 
     def wait(self):
         """Mantém a interface aberta para testes até Ctrl+C."""
@@ -289,12 +316,14 @@ class Watcher:
         rec.overhead = 0.0
         return rec
 
-    def _end_forward(self, rec, sources, array):
+    def _end_forward(self, rec, sources, array, members=None):
         self._sync()
         rec.t_forward = time.perf_counter()
         rec.phases["forward"] = (rec.t_forward - rec.t_start - rec.overhead) * 1e3
         self._node(rec, "output", "Saída", "output", sources, array)
         rec.output = self._prediction(array, rec.web)
+        rec.members = [[name, p] for name, a in (members or {}).items()
+                       if (p := self._prediction(a, None))] or None
         rec.details["@web"] = ({**rec.web.payload(), "labels": self.labels, "inputs": self.inputs}
                                if rec.web else None)
         rec.t_forward = time.perf_counter()
@@ -443,8 +472,11 @@ class Watcher:
         """Um só valor no fim: a chance da segunda classe. Sem sigmoide na rede, é um logit."""
         if not math.isfinite(value):
             return None
-        last = web.columns[web.of["output"]].steps if web else []
-        if not any(s["type"].lower().startswith("sigmoid") for s in last):
+        ready = getattr(self.model, "probability", None)  # neural.team sabe a resposta
+        if ready is None:
+            last = web.columns[web.of["output"]].steps if web else []
+            ready = any(s["type"].lower().startswith("sigmoid") for s in last)
+        if not ready:
             value = 1 / (1 + math.exp(-min(max(value, -500), 500)))
         value = min(max(value, 0.0), 1.0)
         pair = [[self.labels[1], value], [self.labels[0], 1 - value]]
@@ -472,7 +504,7 @@ class Watcher:
                  "info": self._origin_info, "step": self.store.step,
                  "round": self.store.round, "epoch": (self.store.progress or {}).get("epoch"), "time": time.time(),
                  "phases": rec.phases, "lr": self._learning_rate(),
-                 "prediction": rec.output, "nodes": rec.data}
+                 "prediction": rec.output, "members": rec.members, "nodes": rec.data}
         self._last_seq = self.store.add_frame(frame, rec.details)
 
     # ================= controle e testes =================
@@ -523,7 +555,7 @@ class Watcher:
     def _infer(self, payload):
         if self._play is None:
             raise ValueError("O modelo ainda não está pronto para testes.")
-        shape, preprocess, samples = self._play
+        shape, preprocess, samples, _ = self._play
         info = {}
         if "pixels" in payload:
             if shape is None:
@@ -533,20 +565,96 @@ class Watcher:
             if pixels.size != h * w or not np.isfinite(pixels).all():
                 raise ValueError(f"O desenho deve ter {h}×{w} pixels.")
             x = self._drawing(pixels.clip(0, 1).reshape(h, w), shape, preprocess)
+        elif "window" in payload:
+            x, info = self._own_window(payload), {"own": True}
+            y = payload.get("label")
+            if y is not None:
+                info["label"] = self._label(self._class(y))
         else:
-            if not samples:
-                raise ValueError("Não há amostras configuradas.")
-            index = payload.get("index")
-            index = random.Random().randrange(len(samples)) if index is None else int(index)
-            if not 0 <= index < len(samples):
-                raise ValueError(f"Use um índice de 0 a {len(samples) - 1}.")
+            index = self._choose(samples, payload)
             x, y = samples[index]
-            y = int(y)
-            known = self.labels and 0 <= y < len(self.labels)
-            info = {"index": index, "label": self.labels[y] if known else str(y)}
+            info = {"index": index, "label": self._label(int(y))}
+        if payload.get("export"):  # a tela baixa a janela, sem executar o modelo
+            return {"window": self._as_window(x).tolist()}
+        if payload.get("edit"):
+            x, info["edited"] = self._edit(x, payload["edit"]), True
         self._origin, self._origin_info = "playground", info
         try:
             self._predict(x)
         finally:
             self._origin, self._origin_info = "model", None
         return {"seq": self._last_seq}
+
+    def _label(self, y):
+        return self.labels[y] if self.labels and 0 <= y < len(self.labels) else str(y)
+
+    def _class(self, value):
+        if not self.labels or not isinstance(value, int) or not 0 <= value < len(self.labels):
+            raise ValueError("Escolha uma das classes.")
+        return value
+
+    def _choose(self, samples, payload):
+        """Índice da amostra pedida: um número, uma classe ou qualquer uma."""
+        if not samples:
+            raise ValueError("Não há amostras configuradas.")
+        count, index = len(samples), payload.get("index")
+        if index is not None:
+            if not isinstance(index, int) or not 0 <= index < count:
+                raise ValueError(f"Use um índice de 0 a {count - 1}.")
+            return index
+        pick = random.Random()
+        if payload.get("label") is None:
+            return pick.randrange(count)
+        label = self._class(payload["label"])
+        # Ler uma amostra pode ser lento (arquivos em disco): há um limite de tentativas.
+        for i in pick.sample(range(count), min(count, 2000)):
+            if int(samples[i][1]) == label:
+                return i
+        raise ValueError(f"Não achei uma amostra da classe {self._label(label)}.")
+
+    def _own_window(self, payload):
+        if self._window is None:
+            raise ValueError("Este modelo não aceita janelas de sinal.")
+        (rows, length), _, full = self._window
+        try:
+            x = np.asarray(payload["window"], dtype=np.float32)
+        except (TypeError, ValueError):
+            raise ValueError("A janela deve ter só números, e o mesmo tamanho em todos os canais.") from None
+        if x.shape != (rows, length) or not np.isfinite(x).all():
+            raise ValueError(f"A janela deve ter {rows} canais e {length} valores em cada um.")
+        if self._play[3] is not None and not payload.get("ready"):  # ready: já está como no treino
+            x = np.asarray(self._play[3](x), dtype=np.float32)
+            if x.shape != (rows, length) or not np.isfinite(x).all():
+                raise ValueError("A função `window` do programa devolveu uma janela que não serve.")
+        return x.reshape(full)
+
+    def _as_window(self, x):
+        if self._window is None:
+            raise ValueError("Este modelo não aceita janelas de sinal.")
+        return np.array(self._numpy(x), dtype=np.float32).reshape(self._window[0])
+
+    def _edit(self, x, edit):
+        """Muda uma janela: volume, ruído, deslocamento no tempo e canais desligados."""
+        x = self._as_window(x)
+        try:
+            gain, noise = float(edit.get("gain", 1)), float(edit.get("noise", 0))
+            shift = int(edit.get("shift", 0))
+            off = [int(i) for i in edit.get("off", [])]
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            raise ValueError("Mudança inválida.") from None
+        if not (0 <= gain <= 100 and 0 <= noise <= 100 and all(0 <= i < len(x) for i in off)):
+            raise ValueError("Mudança inválida.")
+        std = float(x.std())
+        if shift:
+            shift = max(-x.shape[1], min(shift, x.shape[1]))
+            moved = np.zeros_like(x)
+            if shift > 0:
+                moved[:, shift:] = x[:, :-shift]
+            else:
+                moved[:, :shift] = x[:, -shift:]
+            x = moved
+        x = x * gain
+        if noise:  # sempre o mesmo ruído: só a força dele muda entre dois testes
+            x = x + np.random.default_rng(0).normal(0, noise * std, x.shape)
+        x[off] = 0
+        return x.astype(np.float32).reshape(self._window[2])

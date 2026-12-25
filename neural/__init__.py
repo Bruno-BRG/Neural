@@ -2,7 +2,7 @@
 
 from .knobs import Param as param
 
-__all__ = ["param", "studio", "watch"]
+__all__ = ["param", "studio", "team", "watch"]
 
 
 def _framework(model):
@@ -48,6 +48,25 @@ def backend(model):
     return Backend
 
 
+def team(nets, fusion="mean", *, head=None, views=None):
+    """Junta várias redes PyTorch em um só modelo. A tela mostra a resposta de cada uma.
+
+        model = neural.team({"a": RedeA(), "b": RedeB()}, fusion="mean")
+
+    Opções:
+        fusion: "mean" (média das respostas), "weights" (média com pesos que o treino aprende),
+                "product" (a rede com mais certeza pesa mais) ou "features" (junta as
+                características das redes e passa por `head`).
+        head:   camadas finais, só para "features".
+        views:  {nome: função} que escolhe a parte da entrada de cada rede.
+
+    Depois de cada forward, `model.outputs` tem a resposta de cada rede. Use para dar uma loss a
+    cada uma.
+    """
+    from .multi import Team
+    return Team(nets, fusion, head, views)
+
+
 def studio(train, params, **options):
     """Centro de controle: a tela inicia, para e refaz o treino com outros parâmetros.
 
@@ -75,5 +94,5 @@ def studio(train, params, **options):
         goal:  nome da métrica usada para comparar os treinos.
         start: True começa o primeiro treino sem esperar a tela.
     """
-    from .studio import Studio
+    from .center import Studio
     Studio(train, params, **options).run()

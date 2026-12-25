@@ -100,6 +100,28 @@ compara a curva atual com a do treino anterior. Com `connect` e `key`, tudo func
 
 `w.epochs` e `w.batches` também funcionam com `neural.watch`. No Keras, `model.fit` já informa a época e o lote.
 
+`group="Rede A"` junta parâmetros na tela. `when={"redes": [2, 3]}` só mostra um parâmetro quando outro tem um
+desses valores.
+
+### Várias redes
+
+Duas ou mais redes pequenas podem trabalhar juntas, no lugar de uma rede grande (PyTorch):
+
+```python
+model = neural.team({"A": RedeA(), "B": RedeB()}, fusion="mean")
+```
+
+| `fusion` | Como as redes se juntam |
+|---|---|
+| `"mean"` | média das respostas |
+| `"weights"` | média com pesos que o treino aprende |
+| `"product"` | a rede com mais certeza pesa mais |
+| `"features"` | junta as características das redes e passa por `head=` |
+
+`views={"B": lambda x: x[:, :, 8:]}` escolhe a parte da entrada que cada rede vê. `model.outputs` tem a resposta
+de cada rede, para uma loss por rede. A tela desenha as redes lado a lado e mostra a previsão de cada uma. O
+notebook do centro de controle monta de uma a três redes pela tela.
+
 ### Inferência
 
 ```python
@@ -118,8 +140,16 @@ w.playground(
     image_shape=(1, 28, 28),  # permite desenhar a entrada; em Keras, (28, 28, 1)
     preprocess=normalize,     # aplicada ao desenho antes do modelo
     samples=test_dataset,     # permite testar amostras: (entrada, classe)
+    window=prepare,           # sinais: aplicada à janela da pessoa antes do modelo
 )
 ```
+
+Na tela, escolha a **classe** ou o número da amostra. Se as amostras são sinais `[canais, tempo]`, você também pode:
+
+- abrir uma **janela sua** em CSV, com os canais em linhas ou em colunas. Com os nomes de `inputs=` no arquivo, a
+  tela acha os canais certos em qualquer ordem;
+- baixar a janela atual, mudar os valores e abrir de novo;
+- mudar o volume, o ruído e a posição no tempo, e desligar canais.
 
 Você pode testar o modelo durante o treino. O teste ocorre entre dois passos, em modo de inferência e
 sem gradiente. Ele não altera o treino.

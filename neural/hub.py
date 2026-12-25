@@ -33,7 +33,7 @@ from . import knobs
 from .server import FILES, STATIC, Handler, Server
 from .store import Store
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 WHEEL = f"neural_watch-{VERSION}-py3-none-any.whl"
 NOTEBOOKS = {"/controle_colab.ipynb", "/eegnet_colab.ipynb"}
 SITE = {"/site.css": "text/css", "/site.js": "text/javascript", "/hero.webp": "image/webp"}
@@ -262,7 +262,11 @@ class RunStore(Store):
         play = s.get("playground")
         self.playground = None if not play else {
             "image": [int(v) for v in play["image"]][:3] if play.get("image") else None,
-            "samples": int(play.get("samples") or 0)}
+            "samples": int(play.get("samples") or 0),
+            "labels": [str(v)[:80] for v in play["labels"][:1000]] if play.get("labels") else None,
+            "window": {"channels": [str(v)[:40] for v in play["window"]["channels"][:256]],
+                       "length": int(play["window"]["length"]),
+                       "prepare": bool(play["window"].get("prepare"))} if play.get("window") else None}
         if int(s.get("rev") or 0) >= self._rev:  # o treino já aplicou o último comando
             self.paused, self.delay = bool(s.get("paused")), float(s.get("delay") or 0)
             self.params = knobs.load_values(s.get("params"))
@@ -432,14 +436,17 @@ class Hub(Server):
         return out
 
 
-def wheel():
-    """Pacote para o `pip install`, feito com os arquivos deste servidor."""
+def wheel(version=VERSION):
+    """Pacote para o `pip install`, feito com os arquivos deste servidor.
+
+    version: um notebook antigo pede o nome antigo do pacote, e o pip confere se ele combina.
+    """
     root, out, record = Path(__file__).parent, io.BytesIO(), []
-    info = f"neural_watch-{VERSION}.dist-info"
+    info = f"neural_watch-{version}.dist-info"
     files = {f"neural/{p.relative_to(root).as_posix()}": p.read_bytes()
              for p in sorted(root.rglob("*")) if p.is_file() and "__pycache__" not in p.parts
              and p.name != "hub.py" and "site" not in p.relative_to(root).parts}
-    files[f"{info}/METADATA"] = (f"Metadata-Version: 2.1\nName: neural-watch\nVersion: {VERSION}\n"
+    files[f"{info}/METADATA"] = (f"Metadata-Version: 2.1\nName: neural-watch\nVersion: {version}\n"
                                  "Requires-Python: >=3.10\nRequires-Dist: numpy\n").encode()
     files[f"{info}/WHEEL"] = (b"Wheel-Version: 1.0\nGenerator: neural\nRoot-Is-Purelib: true\n"
                               b"Tag: py3-none-any\n")
@@ -570,8 +577,9 @@ class SiteHandler(Handler):
         if path in NOTEBOOKS:
             self._need_user()
             return self._notebook(path[1:])
-        if path == f"/pacote/{WHEEL}":
-            return self._wheel()
+        package = re.fullmatch(r"/pacote/neural_watch-(\d{1,3}\.\d{1,3}\.\d{1,3})-py3-none-any\.whl", path)
+        if package:
+            return self._wheel(package[1])
         if path.startswith("/api/push/") and len(parts) == 5 and parts[4] == "commands":
             store = self._mine(parts[3], self._by_key(self._bearer()))
             try:
@@ -615,7 +623,7 @@ class SiteHandler(Handler):
         head = self.headers.get("Authorization", "")
         return head[7:] if head.startswith("Bearer ") else ""
 
-    def _wheel(self):
+    def _wheel(self, version):
         """O pip envia a chave como senha: https://neural:CHAVE@site/pacote/..."""
         head = self.headers.get("Authorization", "")
         try:
@@ -623,7 +631,7 @@ class SiteHandler(Handler):
         except (ValueError, IndexError):
             key = ""
         self._by_key(key)
-        self._send(200, wheel(), "application/octet-stream")
+        self._send(200, wheel(version), "application/octet-stream")
 
     def _notebook(self, name):
         host = self.headers.get("Host", "")

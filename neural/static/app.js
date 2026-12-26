@@ -442,10 +442,22 @@ function renderMetrics() {
   }
 }
 function renderPrediction() {
-  const p = st.frame.prediction, info = st.frame.info;
-  $("prediction").hidden = !p || st.mode !== "infer";
+  const p = st.frame.prediction, info = st.frame.info, parts = st.frame.answer ?? [];
+  $("prediction").hidden = (!p && !parts.length) || st.mode !== "infer";
   if ($("prediction").hidden) return;
-  const name = info?.own ? "Sua janela" : `Amostra ${info?.index}`;
+  const name = info?.own ? ("window" in (test.cfg ?? {}) && test.cfg.window ? "Sua janela" : "Sua entrada") : `Amostra ${info?.index}`;
+  $("prediction").querySelector("h2").textContent = p ? "Previsão" : "Resposta";
+  $("pred-input").hidden = info?.input == null; $("pred-input").textContent = info?.input ?? "";
+  $("pred-top").parentElement.hidden = !p;
+  renderParts(p && parts.length < 2 && parts[0]?.kind !== "text" && parts[0]?.kind !== "image" ? [] : parts, !!p);
+  if (!p) {
+    $("pred-scale").hidden = $("pred-bars").hidden = true; $("pred-members").replaceChildren();
+    const right = info?.expected ?? info?.label ?? info?.target;
+    $("pred-note").textContent = !info ? "Primeira amostra do lote" : `${name}${info.edited ? " mudada" : ""}${right != null ? `, resposta certa: ${right}` : ""}`;
+    return;
+  }
+  $("pred-scale").hidden = !p.limits; $("pred-bars").hidden = !!p.limits;
+  if (p.limits) return renderMeasure(p, info, name);
   $("pred-note").textContent = info?.own && info.label == null ? `${name}${info.edited ? ", mudada" : ""}`
     : info?.label != null ? `${name}${info.edited ? " mudada" : ""}, classe correta: ${info.label} (${info.label === p[0][0] ? "acertou" : "errou"})`
     : st.frame.origin === "model" ? "Primeira amostra do lote" : "Probabilidades da saída";
@@ -466,6 +478,67 @@ function renderPrediction() {
     const v = list.find(([k]) => k === top)?.[1], bar = h("i");
     bar.style.width = `${(v ?? 0) * 100}%`;
     return h("div", { className: "cmp" }, h("span", { textContent: net, title: net }), h("span", { className: "rail" }, bar), h("span", { textContent: v == null ? "–" : `${num(+(v * 100).toFixed(1))}%` }));
+  })] : []));
+}
+
+// A resposta inteira, de qualquer tipo: textos, números, imagens e tensores.
+let partViews = [];
+function renderParts(parts, more) {
+  const key = parts.map((p) => `${p.name}|${p.kind}|${!!p.maps}`).join(";"), box = $("pred-parts");
+  box.className = more && parts.length ? "more" : "";
+  if (box.dataset.key !== key || !parts.length) {
+    box.dataset.key = key;
+    partViews = parts.map((p) => {
+      const title = h("h3"), body = p.kind === "text" ? h("pre") : p.kind === "image" ? h("canvas", { className: "picture" }) : h("p", { className: "values" }), maps = p.maps ? mapsView() : null;
+      return { title, body, maps, el: h("div", {}, title, maps?.el ?? "", body) };
+    });
+    box.replaceChildren(...partViews.map((v) => v.el));
+  }
+  parts.forEach((p, i) => {
+    const v = partViews[i], shape = p.shape ? `${shapeText(p.shape)}${p.dtype ? `, ${p.dtype}` : ""}` : "";
+    v.title.hidden = !p.name && !shape;
+    v.title.replaceChildren(p.name, h("span", { className: "muted", textContent: `${p.name && shape ? "  " : ""}${shape}` }));
+    if (p.kind === "text") v.body.textContent = p.text;
+    else if (p.kind === "image") {
+      const rgb = atob(p.data), ctx = v.body.getContext("2d");
+      v.body.width = p.w; v.body.height = p.h;
+      const img = ctx.createImageData(p.w, p.h);
+      for (let k = 0; k < p.w * p.h; k++) img.data.set([rgb.charCodeAt(k * 3), rgb.charCodeAt(k * 3 + 1), rgb.charCodeAt(k * 3 + 2), 255], k * 4);
+      ctx.putImageData(img, 0, 0);
+    } else {
+      v.maps?.update(p.maps);
+      const text = p.values.map((x) => (typeof x === "number" ? num(x) : x === true ? "sim" : x === false ? "não" : x)).join("  ");
+      v.body.textContent = p.size ? `${text}${p.size > p.values.length ? `  … (${int(p.size)} valores)` : ""}` : "vazio";
+    }
+  });
+}
+
+// Uma rede que responde com um número: o valor, a faixa e o lugar dele na escala.
+function renderMeasure(p, info, name) {
+  const lo = p.limits[0], hi = p.limits.at(-1), at = (v) => `${Math.min(100, Math.max(0, ((v - lo) / (hi - lo)) * 100))}%`;
+  const one = (v) => num(+v.toFixed(1)), right = info?.target;
+  $("pred-note").textContent = right != null ? `${name}${info.edited ? " mudada" : ""}, valor correto: ${one(right)} (erro de ${one(Math.abs(p.value - right))})`
+    : info?.own ? `${name}${info.edited ? ", mudada" : ""}${info.label != null ? `, faixa correta: ${info.label} (${info.label === p.label ? "acertou" : "errou"})` : ""}`
+    : "Primeira amostra do lote";
+  $("pred-top").textContent = one(p.value); $("pred-top").className = "";
+  $("pred-sure").textContent = [p.name, p.label].filter(Boolean).join(": ");
+  const mark = (v, className, text) => { const el = h("i", { className, title: `${text}: ${one(v)}` }); el.style.left = at(v); return el; };
+  const bands = p.limits.slice(1).map((to, i) => {
+    const el = h("span", { textContent: p.labels?.[i] ?? "", title: `${num(p.limits[i])} a ${num(to)}` });
+    el.style.width = `${((to - p.limits[i]) / (hi - lo)) * 100}%`;
+    if (p.labels && p.labels[i] === p.label) el.setAttribute("aria-current", "true");
+    return el;
+  });
+  $("pred-scale").replaceChildren(h("div", { className: "bands" }, ...bands),
+    h("div", { className: "track" }, ...p.limits.slice(1, -1).map((v) => { const el = h("b"); el.style.left = at(v); return el; }),
+      ...(right != null ? [mark(right, "right", "Valor correto")] : []), mark(p.value, "guess", "Resposta da rede")),
+    h("div", { className: "limits" }, ...p.limits.map((v) => { const el = h("span", { textContent: num(v) }); el.style.left = at(v); return el; })),
+    ...(right != null ? [h("p", { className: "keys muted" }, h("i", { className: "guess" }), "rede", h("i", { className: "right" }), "valor correto")] : []));
+  const members = st.frame.members ?? [];
+  $("pred-members").style.setProperty("--label", `${Math.min(14, Math.max(0, ...members.map(([net]) => net.length)) + 1)}ch`);
+  $("pred-members").replaceChildren(...(members.length ? [h("h3", { textContent: `Cada rede: ${p.name}` }), ...members.map(([net, m]) => {
+    const bar = h("i"); bar.style.width = at(m.value);
+    return h("div", { className: "cmp" }, h("span", { textContent: net, title: net }), h("span", { className: "rail" }, bar), h("span", { textContent: one(m.value) }));
   })] : []));
 }
 
@@ -536,8 +609,15 @@ function setupTest(cfg) {
   $("pick").hidden = !cfg.samples || !("window" in cfg); // um pacote antigo não aceita escolher a classe
   $("pick-class").replaceChildren(h("option", { value: "", textContent: "Qualquer uma" }), ...(cfg.labels ?? []).map((name, i) => h("option", { value: i, textContent: name })));
   $("pick-class").parentElement.hidden = !cfg.labels;
+  $("pick-class-name").textContent = cfg.scale ? "Faixa" : "Classe";
   $("pick-index").max = Math.max(0, cfg.samples - 1); $("pick-index").value = "";
   $("window-area").hidden = !cfg.window;
+  $("free-area").hidden = !cfg.free;
+  if (cfg.free) {
+    $("free-area").open = cfg.free.text || (!cfg.samples && !cfg.image);
+    $("free-hint").textContent = cfg.free.hint ? `Escreva ou abra um arquivo: ${cfg.free.hint}.` : "Escreva a entrada ou abra um arquivo.";
+    $("free-copy").hidden = !cfg.free.copy; $("free-text").value = "";
+  }
   if (!cfg.window) return;
   $("edit-shift").min = -(cfg.window.length >> 1); $("edit-shift").max = cfg.window.length >> 1;
   $("window-prepare").parentElement.hidden = !cfg.window.prepare;
@@ -550,14 +630,14 @@ function setupTest(cfg) {
 }
 function renderWindow() {
   const { own } = test, { channels, length } = test.cfg.window;
-  $("pick-class-name").textContent = own ? "Classe correta" : "Classe";
+  $("pick-class-name").textContent = test.cfg.scale ? (own ? "Faixa correta" : "Faixa") : own ? "Classe correta" : "Classe";
   $("pick-class").options[0].textContent = own ? "Não sei" : "Qualquer uma";
   $("window-own").hidden = !own;
   $("window-start").parentElement.hidden = !own || own.data[0].length === length;
   $("window-save").disabled = !!own;
   $("window-start-value").textContent = own ? int(+$("window-start").value) : "";
   $("window-note").textContent = own ? `${own.name}: ${int(own.data[0].length)} valores em cada canal.`
-    : `Uma janela sua, em CSV: ${int(channels.length)} canais e pelo menos ${int(length)} valores em cada um.`;
+    : `Uma janela sua, em CSV: ${int(channels.length)} ${channels.length === 1 ? "canal" : "canais"} e pelo menos ${int(length)} valores em cada um.`;
 }
 function closeWindow() {
   if (!test.own) return;
@@ -616,6 +696,31 @@ $("window-file").onchange = async (e) => {
     renderWindow(); runTest(true);
   } catch (err) { $("play-error").textContent = err.message; $("play-error").hidden = false; }
 };
+const problem = (err) => { $("play-error").textContent = err.message; $("play-error").hidden = false; };
+function runFree(body) {
+  closeWindow(); test.index = null; $("pick-index").value = "";
+  infer({ ...body, animate: true });
+}
+$("free-run").onclick = () => runFree({ text: $("free-text").value });
+$("free-text").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("free-run").click(); };
+$("free-copy").onclick = async () => {
+  try {
+    if (test.index == null) throw new Error("Escolha uma amostra primeiro.");
+    $("free-text").value = (await post("api/infer", { index: test.index, export: "text" })).text;
+    $("play-error").hidden = true;
+  } catch (err) { problem(err); }
+};
+$("free-open").onclick = () => $("free-file").click();
+$("free-file").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 16 * 2 ** 20) throw new Error("O arquivo é grande demais. O limite é 16 MB.");
+    const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error("Não foi possível ler o arquivo.")); r.readAsDataURL(file); });
+    runFree({ file: { name: file.name, data: url.slice(url.indexOf(",") + 1) } });
+  } catch (err) { problem(err); }
+};
 const READY = "# neural: janela pronta";
 $("window-save").onclick = async () => {
   try {
@@ -645,11 +750,11 @@ function readWindow(text, { channels, length }) {
     cells = pick.map((i) => cells[i]);
     if (Number.isNaN(value(cells[0]?.[0] ?? ""))) cells = cells.map((r) => r.slice(1)); // canto da tabela com nomes dos dois lados
   } else {
-    if (cells[0].some((v, i) => i && Number.isNaN(value(v)))) cells.shift();
+    if (cells[0].some((v, i) => (i || cells[0].length === 1) && Number.isNaN(value(v)))) cells.shift();
     if (cells.length && cells.every((r) => Number.isNaN(value(r[0])))) cells = cells.map((r) => r.slice(1));
     if (cells.length !== channels.length && cells[0]?.length === channels.length) cells = flip(cells);
   }
-  if (cells.length !== channels.length) throw new Error(`O arquivo deve ter ${channels.length} canais, em linhas ou em colunas.`);
+  if (cells.length !== channels.length) throw new Error(`O arquivo deve ter ${channels.length === 1 ? "1 canal" : `${channels.length} canais`}, em linhas ou em colunas.`);
   const data = cells.map((r) => r.map(value));
   if (data[0].length < length) throw new Error(`A janela precisa de ${length} valores em cada canal. O arquivo tem ${data[0].length}.`);
   if (data.some((r) => r.some((v) => !Number.isFinite(v)))) throw new Error("O arquivo tem um valor que não é número.");

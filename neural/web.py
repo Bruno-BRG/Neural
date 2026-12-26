@@ -61,6 +61,8 @@ def _axis(t, count, prefer_last):
 
 def _unit_values(t, axis):
     others = tuple(d for d in range(t.ndim) if d != axis)
+    if not t.size:
+        return np.zeros(t.shape[axis], np.float32)
     return t.mean(axis=others) if others else t
 
 

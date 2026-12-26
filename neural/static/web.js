@@ -969,7 +969,7 @@ export function createWeb({ onFocus, onOpen }) {
         c.n = c.index ? c.index.length : c.count;
         c.max = c.values?.reduce((a, v) => Math.max(a, Math.abs(v)), 0) || 1;
         if (labels && c.nodes.includes("output") && c.n === labels.length) c.names = labels;
-        if (labels?.length === 2 && c.nodes.includes("output") && c.n === 1 && prediction) c.names = [prediction[0][0]]; // saída binária
+        if (c.nodes.includes("output") && c.n === 1 && prediction) c.names = [prediction.limits ? `${prediction.name} ${prediction.value.toFixed(1).replace(".", ",")}` : prediction[0][0]]; // um número ou uma saída binária
         if (d.inputs && c.type === "Entrada" && c.n === d.inputs.length) c.tags = d.inputs;
         if (c.rows && d.inputs?.length === c.rows.n) c.leads = d.inputs;
         if (c.wave || c.leads) c.images ??= true; // a onda ocupa uma placa, como um mapa

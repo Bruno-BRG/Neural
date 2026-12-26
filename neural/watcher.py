@@ -1,5 +1,6 @@
 """Parte comum a todos os frameworks: quadros, passos, controles, alertas e testes."""
 
+import base64
 import math
 import random
 import time
@@ -7,10 +8,11 @@ import warnings
 import weakref
 import webbrowser
 from collections import deque
+from itertools import islice
 
 import numpy as np
 
-from . import summary
+from . import anything, summary
 from .remote import Remote
 from .server import Server
 from .store import Store
@@ -32,6 +34,25 @@ def open_server(store, host, port, connect, key):
         return Server(store, host, port)
     except OSError:
         return Server(store, host, 0)  # porta ocupada
+
+
+class Scale:
+    """Uma saída que é um número, como {"BIS": [0, 40, 60, 80, 100]}. `labels` são os nomes das faixas."""
+
+    def __init__(self, scale, labels):
+        if not isinstance(scale, dict) or len(scale) != 1:
+            raise ValueError('scale: use {"nome": [mínimo, ..., máximo]}.')
+        (name, limits), = scale.items()
+        self.name, self.limits = str(name), [float(v) for v in limits]
+        if len(self.limits) < 2 or not all(map(math.isfinite, self.limits)) or any(
+                a >= b for a, b in zip(self.limits, self.limits[1:])):
+            raise ValueError("scale: use pelo menos dois limites, em ordem crescente.")
+        if labels and len(labels) != len(self.limits) - 1:
+            raise ValueError(f"labels: a escala tem {len(self.limits) - 1} faixas.")
+
+    def band(self, value):
+        """Número da faixa. Um limite pertence à faixa de cima."""
+        return sum(value >= limit for limit in self.limits[1:-1])
 
 
 class Tags:
@@ -63,7 +84,7 @@ class Pass:
         self.calls = {}
         self.scopes = []
         self.open = True
-        self.output = self.members = None
+        self.output = self.members = self.answer = None
         self.overhead = self.backward_overhead = 0.0
         self.t_start = self.t_forward = self.t_backward = None
         self.phases = {}
@@ -79,12 +100,14 @@ class Watcher:
 
     note = None  # aviso mostrado na interface
 
-    def __init__(self, model, optimizer=None, *, title=None, labels=None, inputs=None,
-                 host="127.0.0.1", port=8765, open_browser=True, max_fps=8,
+    def __init__(self, model, optimizer=None, *, title=None, labels=None, inputs=None, scale=None,
+                 answer=None, host="127.0.0.1", port=8765, open_browser=True, max_fps=8,
                  max_frames=300, max_bytes=256 * 2**20, connect=None, key=None, shared=None):
         self.model, self.optimizer = model, optimizer
         self.labels = [str(x) for x in labels] if labels is not None else None
         self.inputs = [str(x) for x in inputs] if inputs is not None else None
+        self.scale = Scale(scale, self.labels) if scale is not None else None
+        self.answer = answer
         self._shared = shared is not None  # shared: (store, server) de neural.studio
         self.store = shared[0] if shared else Store(title or type(model).__name__, max_frames, max_bytes)
         self.store.note = self.note
@@ -102,7 +125,7 @@ class Watcher:
         self._step_times = deque(maxlen=30)
         self._last_rate = 0.0
         self._last_seq = None
-        self._play = None
+        self._play = self._runner = self._reader = self._template = None
         self._clock = None      # começo da primeira época
         self._waited = 0.0      # tempo em pausa, fora da estimativa
         self._last_notice = 0.0
@@ -165,6 +188,36 @@ class Watcher:
         """Uma amostra em NumPy."""
         return np.asarray(x)
 
+    def _is_tensor(self, x):
+        raise NotImplementedError
+
+    def _plain(self, x):
+        """Um tensor inteiro em NumPy, com o tipo original, ou None se `x` não é um tensor."""
+        raise NotImplementedError
+
+    def _answers(self, output):
+        """[Array] de cada tensor da saída."""
+        raise NotImplementedError
+
+    def _spec(self, x):
+        """(formato, tipo NumPy, função que cria um igual), ou None se `x` não é feito de números."""
+        a = self._plain(x)
+        if a is None:
+            if not (isinstance(x, (np.ndarray, np.generic, bool, int, float, complex)) or anything.numbers(x)):
+                return None
+            a = np.asarray(x)
+        if a.dtype.kind not in "biufc":
+            return None
+        return a.shape, a.dtype, (lambda v: v) if a.shape or isinstance(x, np.ndarray) else (lambda v: v.item())
+
+    def _look(self, batched):
+        """Leitor de tensores para `anything.describe`. `batched`: mostra a primeira amostra."""
+        def read(t):
+            a = self._plain(t)
+            first = a[0] if batched and a.ndim >= 2 and len(a) else a
+            return a.shape, str(getattr(t, "dtype", a.dtype)).replace("torch.", "").replace("<dtype: '", "").replace("'>", ""), first
+        return read
+
     def _members(self):
         """{nome: Array} com a resposta de cada rede, em um modelo de `neural.team`."""
         return {}
@@ -225,33 +278,61 @@ class Watcher:
                 self._last_notice = now
                 self.store.cond.notify_all()
 
-    def playground(self, image_shape=None, preprocess=None, samples=None, window=None):
+    def playground(self, image_shape=None, preprocess=None, samples=None, window=None,
+                   read=None, predict=None):
         """Permite testar o modelo na interface.
 
         image_shape: formato da entrada para desenhar. PyTorch: (C, H, W). Keras: (H, W, C)
                      ou (H, W). Os pixels vão de 0 a 1.
         preprocess:  função aplicada ao desenho antes do modelo.
-        samples:     sequência de (entrada, classe), por exemplo o conjunto de teste. Com sinais
-                     [canais, tempo], a tela também aceita uma janela sua e muda a entrada.
+        samples:     sequência de (entrada, resposta certa) ou só de entradas, por exemplo o conjunto
+                     de teste. A entrada pode ser de qualquer tipo: tensor, texto, dicionário ou
+                     tupla. A tela aceita outra entrada com a mesma estrutura. Com sinais
+                     [canais, tempo], a tela também aceita uma janela sua e muda a entrada. Com
+                     `scale`, no lugar da classe vai o valor correto.
         window:      função aplicada à janela da pessoa, [canais, tempo] em NumPy, antes do modelo.
                      Use para filtrar e ajustar a escala como no treino.
+        read:        função (conteúdo, nome) que transforma o que a pessoa envia em uma entrada, sem
+                     o lote. O conteúdo é str, com nome None, se ela escreveu; é bytes se ela abriu
+                     um arquivo. Aceita qualquer formato.
+        predict:     função que recebe uma amostra e chama o modelo. Use se ele não recebe um lote,
+                     ou se a chamada é diferente.
         """
-        if image_shape is None and samples is None:
-            raise ValueError("Informe image_shape, samples ou os dois.")
+        if image_shape is None and samples is None and read is None:
+            raise ValueError("Informe image_shape, samples ou read.")
+        if samples is not None and not (hasattr(samples, "__len__") and hasattr(samples, "__getitem__")):
+            samples = list(islice(samples, 1000))  # um gerador
         self._play = (image_shape, preprocess, samples, window)
-        self._window = self._window_of(samples) if samples is not None and len(samples) else None
+        self._reader, self._runner = read, predict
+        has = samples is not None and len(samples) > 0
+        self._template = self._pair(samples[0])[0] if has else None
+        self._window = self._window_of(self._template) if has else None
+        free = None
+        # Um sinal tem a área de janela, que também aplica `window`.
+        if self._template is not None and self._window is None or read is not None:
+            free = {"hint": anything.hint(self._template, self._spec) if read is None else "",
+                    "text": isinstance(self._template, str), "copy": read is None}
         self.store.set(playground={
             "image": list(self._image_size(image_shape)) if image_shape else None,
             "samples": len(samples) if samples is not None else 0,
-            "labels": self.labels, "window": self._window and {
+            "free": free, "labels": self.labels, "scale": self.scale and self.scale.name, "window": self._window and {
                 "channels": self._window[1], "length": self._window[0][1],
                 "prepare": window is not None}})
         return self
 
-    def _window_of(self, samples):
+    @staticmethod
+    def _pair(item):
+        """(entrada, resposta certa). Um item que não é um par é só a entrada."""
+        return item if isinstance(item, (tuple, list)) and len(item) == 2 else (item, None)
+
+    def _window_of(self, sample):
         """((canais, tempo), nomes dos canais, formato da amostra), ou None se ela não é um sinal."""
-        full = self._numpy(samples[0][0]).shape
+        if self._spec(sample) is None:
+            return None
+        full = self._numpy(sample).shape
         shape = tuple(d for d in full if d != 1)
+        if len(shape) == 1 and self.inputs is not None and len(self.inputs) == 1:  # um só canal
+            shape = (1, *shape)
         if len(shape) != 2 or shape[0] > WINDOW_ROWS or math.prod(shape) > WINDOW_VALUES:
             return None
         named = self.inputs is not None and len(self.inputs) == shape[0]
@@ -316,12 +397,18 @@ class Watcher:
         rec.overhead = 0.0
         return rec
 
-    def _end_forward(self, rec, sources, array, members=None):
+    def _end_forward(self, rec, sources, array, members=None, output=None):
         self._sync()
         rec.t_forward = time.perf_counter()
         rec.phases["forward"] = (rec.t_forward - rec.t_start - rec.overhead) * 1e3
+        if array is None:  # a resposta não tem números: um texto, por exemplo
+            array, sources = summary.Opaque(), list(rec.nodes)[-1:]
         self._node(rec, "output", "Saída", "output", sources, array)
         rec.output = self._prediction(array, rec.web)
+        if rec.mode == "infer":
+            others = self._answers(output)[1:] if rec.output is None and (self.labels or self.scale) else []
+            rec.output = next((p for a in others if (p := self._prediction(a, None))), rec.output)
+            rec.answer = self._describe(output)
         rec.members = [[name, p] for name, a in (members or {}).items()
                        if (p := self._prediction(a, None))] or None
         rec.details["@web"] = ({**rec.web.payload(), "labels": self.labels, "inputs": self.inputs}
@@ -332,12 +419,30 @@ class Watcher:
         else:
             self._pending = rec
 
+    def _describe(self, output):
+        """A resposta inteira, de qualquer tipo, pronta para a tela."""
+        self._depth += 1  # `answer` pode usar o modelo
+        try:
+            shown = output if self.answer is None else self.answer(output)
+            return anything.describe(shown, self._is_tensor, self._look(self.answer is None))
+        except Exception as e:
+            if self.answer is None:
+                return None
+            return [{"name": "answer", "kind": "text", "text": f"{type(e).__name__}: {e}"}]
+        finally:
+            self._depth -= 1
+
     def _node(self, rec, nid, kind_name, kind, inputs, array, ms=None, params=(), info="",
               activation=None, web=None):
         """Registra uma camada ou operação. `web`: argumentos extras de WebBuilder.add."""
         rec.nodes[nid] = {"type": kind_name, "kind": kind, "inputs": inputs,
                           "params": list(params), "info": info}
-        s, first = array.stats(), array.first()
+        try:
+            s, first = array.stats(), array.first()
+        except Exception as e:  # um tipo de tensor que não sabemos ler não pode parar o treino
+            warnings.warn(f"Neural: não foi possível mostrar {nid} ({e!r})")
+            array = summary.Opaque(array.shape)
+            s, first = array.stats(), array.first()
         alerts = []
         rec.data[nid] = {"shape": array.shape, "act": s, "ms": ms, "alerts": alerts,
                          "bytes": array.nbytes, "thumb": summary.thumbnail(first)}
@@ -451,10 +556,14 @@ class Watcher:
                 alerts.append(["warning", f"Gradiente muito alto (norma {data['pgrad']:.1e})"])
 
     def _prediction(self, array, web):
-        """Previsão da primeira amostra, só quando o usuário informou as classes."""
+        """Previsão da primeira amostra, só quando o usuário informou as classes ou a escala."""
+        if self.scale is not None:
+            if tuple(array.shape[1:]) not in ((), (1,)):
+                return None
+            return self._measure(float(array.first().reshape(-1)[0]))
         if self.labels and len(self.labels) == 2 and tuple(array.shape[1:]) in ((), (1,)):
             return self._binary(float(array.first().reshape(-1)[0]), web)
-        if not self.labels or len(array.shape) != 2 or array.shape[1] != len(self.labels):
+        if not self.labels or len(array.shape) not in (1, 2) or array.shape[-1] != len(self.labels):
             return None
         row = array.first().astype(np.float64)
         if not np.isfinite(row).all():
@@ -467,6 +576,14 @@ class Watcher:
             prob = np.exp(row - row.max())
             prob /= prob.sum()
         return [[self.labels[i], float(prob[i])] for i in np.argsort(-prob)[:10]]
+
+    def _measure(self, value):
+        """Um valor na escala, com o nome da faixa."""
+        if not math.isfinite(value):
+            return None
+        s = self.scale
+        return {"name": s.name, "value": value, "limits": s.limits, "labels": self.labels,
+                "label": self.labels[s.band(value)] if self.labels else None}
 
     def _binary(self, value, web):
         """Um só valor no fim: a chance da segunda classe. Sem sigmoide na rede, é um logit."""
@@ -504,7 +621,7 @@ class Watcher:
                  "info": self._origin_info, "step": self.store.step,
                  "round": self.store.round, "epoch": (self.store.progress or {}).get("epoch"), "time": time.time(),
                  "phases": rec.phases, "lr": self._learning_rate(),
-                 "prediction": rec.output, "members": rec.members, "nodes": rec.data}
+                 "prediction": rec.output, "members": rec.members, "answer": rec.answer, "nodes": rec.data}
         self._last_seq = self.store.add_frame(frame, rec.details)
 
     # ================= controle e testes =================
@@ -570,20 +687,72 @@ class Watcher:
             y = payload.get("label")
             if y is not None:
                 info["label"] = self._label(self._class(y))
+        elif "text" in payload or "file" in payload:
+            x, info = self._own_input(payload), {"own": True}
         else:
             index = self._choose(samples, payload)
-            x, y = samples[index]
-            info = {"index": index, "label": self._label(int(y))}
+            x, y = self._pair(samples[index])
+            info = {"index": index, **self._expected(y)}
+        if payload.get("export") == "text":
+            return {"text": anything.dump(x, self._plain)}
         if payload.get("export"):  # a tela baixa a janela, sem executar o modelo
             return {"window": self._as_window(x).tolist()}
         if payload.get("edit"):
             x, info["edited"] = self._edit(x, payload["edit"]), True
+        if isinstance(x, str):
+            info["input"] = anything.cut(x, 1000)
         self._origin, self._origin_info = "playground", info
+        seq = self._last_seq
         try:
             self._predict(x)
         finally:
             self._origin, self._origin_info = "model", None
+        if self._last_seq == seq:
+            raise ValueError("A função `predict` não chamou o modelo.")
         return {"seq": self._last_seq}
+
+    def _number(self, y):
+        """A resposta certa como um número, ou None se ela é outra coisa."""
+        if isinstance(y, str) or y is None:
+            return None
+        try:
+            return float(y)
+        except (TypeError, ValueError, RuntimeError):
+            return None
+
+    def _expected(self, y):
+        """A resposta certa de uma amostra: uma classe, um valor na escala ou qualquer outra coisa."""
+        if y is None:
+            return {}
+        value = self._number(y)
+        if value is not None and self.scale is not None:
+            return {"target": value, **({"label": self.labels[self.scale.band(value)]} if self.labels else {})}
+        if value is not None and value == int(value) and (self.labels or isinstance(y, (int, np.integer))):
+            return {"label": self._label(int(value))}
+        if isinstance(y, str) and self.labels and y in self.labels:
+            return {"label": y}
+        return {"expected": anything.brief(y, self._is_tensor, self._look(False))}
+
+    def _own_input(self, payload):
+        """O que a pessoa escreveu ou o arquivo que ela abriu, como uma entrada do modelo."""
+        if not (self.store.playground or {}).get("free"):
+            raise ValueError("Este modelo não aceita outras entradas. Use samples ou read em w.playground.")
+        file = payload.get("file")
+        if file is not None:
+            try:
+                name, content = str(file["name"]), base64.b64decode(file["data"], validate=True)
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("Arquivo inválido.") from None
+        else:
+            name, content = None, str(payload["text"])
+        if self._reader is not None:
+            return self._reader(content, name)
+        if name is not None:
+            text = isinstance(self._template, str) and name.lower().endswith((".txt", ".md", ".csv", ".json"))
+            value = content.decode("utf-8") if text else anything.load(content, name)
+        else:
+            value = content if isinstance(self._template, str) else anything.parse(content)
+        return anything.fit(value, self._template, self._spec)
 
     def _label(self, y):
         return self.labels[y] if self.labels and 0 <= y < len(self.labels) else str(y)
@@ -595,7 +764,7 @@ class Watcher:
 
     def _choose(self, samples, payload):
         """Índice da amostra pedida: um número, uma classe ou qualquer uma."""
-        if not samples:
+        if samples is None or not len(samples):
             raise ValueError("Não há amostras configuradas.")
         count, index = len(samples), payload.get("index")
         if index is not None:
@@ -608,7 +777,13 @@ class Watcher:
         label = self._class(payload["label"])
         # Ler uma amostra pode ser lento (arquivos em disco): há um limite de tentativas.
         for i in pick.sample(range(count), min(count, 2000)):
-            if int(samples[i][1]) == label:
+            y = self._pair(samples[i])[1]
+            value = self._number(y)
+            if value is None:
+                found = y == self.labels[label] if isinstance(y, str) else False
+            else:
+                found = (int(value) if self.scale is None else self.scale.band(value)) == label
+            if found:
                 return i
         raise ValueError(f"Não achei uma amostra da classe {self._label(label)}.")
 
@@ -621,7 +796,8 @@ class Watcher:
         except (TypeError, ValueError):
             raise ValueError("A janela deve ter só números, e o mesmo tamanho em todos os canais.") from None
         if x.shape != (rows, length) or not np.isfinite(x).all():
-            raise ValueError(f"A janela deve ter {rows} canais e {length} valores em cada um.")
+            raise ValueError(f"A janela deve ter {rows} {'canal' if rows == 1 else 'canais'} "
+                             f"e {length} valores em cada um.")
         if self._play[3] is not None and not payload.get("ready"):  # ready: já está como no treino
             x = np.asarray(self._play[3](x), dtype=np.float32)
             if x.shape != (rows, length) or not np.isfinite(x).all():

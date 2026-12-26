@@ -7,6 +7,8 @@ inclui `x + y`, `torch.cat` ou `F.relu`, e funciona com `if` e `for` no forward.
 import torch
 from torch.overrides import TorchFunctionMode
 
+from .anything import walk
+
 # Operações que só mudam a forma ou o tipo: o resultado mantém a origem do tensor.
 PASSTHROUGH = {
     "view", "reshape", "transpose", "permute", "contiguous", "squeeze", "unsqueeze",
@@ -21,17 +23,13 @@ ALIASES = {"iadd": "add", "radd": "add", "imul": "mul", "rmul": "mul", "isub": "
 
 
 def tensors(value):
-    """Todos os tensores dentro de tuplas, listas e dicionários."""
-    if isinstance(value, torch.Tensor):
+    """Todos os tensores dentro de uma estrutura: tupla, dicionário ou um objeto qualquer."""
+    if isinstance(value, torch.Tensor):  # o caso comum, sem custo
         yield value
-    elif isinstance(value, dict):
-        for v in value.values():
-            yield from tensors(v)
-    elif isinstance(value, (list, tuple)):
-        for v in value:
-            yield from tensors(v)
-    elif hasattr(value, "to_tuple"):  # saídas do Hugging Face
-        yield from tensors(value.to_tuple())
+        return
+    for _, leaf in walk(value, torch.is_tensor):
+        if torch.is_tensor(leaf):
+            yield leaf
 
 
 class OpMode(TorchFunctionMode):

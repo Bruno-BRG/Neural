@@ -121,13 +121,27 @@
           <button type="button" id="edit-reset" class="wide">Voltar ao original</button>
         </details>
       </div>
+      <details class="fold" id="free-area" hidden>
+        <summary>Outra entrada</summary>
+        <p class="muted" id="free-hint"></p>
+        <textarea id="free-text" rows="4" spellcheck="false" aria-label="Sua entrada"></textarea>
+        <div class="row">
+          <button type="button" id="free-run">Testar</button>
+          <button type="button" id="free-copy" title="Copia a amostra atual para o campo, para você mudar">Copiar</button>
+          <button type="button" id="free-open">Abrir arquivo</button>
+          <input type="file" id="free-file" aria-label="Arquivo de entrada" hidden>
+        </div>
+      </details>
       <p id="play-error" class="error" role="alert" hidden></p>
     </section>
     <section class="panel" id="prediction" hidden>
       <div class="panel-head"><h2>Previsão</h2><span class="muted" id="pred-note"></span></div>
+      <p class="quote" id="pred-input" hidden></p>
       <p class="hero"><b id="pred-top"></b> <span id="pred-sure"></span></p>
+      <div id="pred-scale" hidden></div>
       <div id="pred-bars"></div>
       <div id="pred-members"></div>
+      <div id="pred-parts"></div>
     </section>
     <section class="panel" id="metrics">
       <div class="panel-head"><h2>Métricas</h2></div>

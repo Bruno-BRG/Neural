@@ -34,8 +34,8 @@ class Params:
 
 
 class Studio:
-    def __init__(self, train, params, *, title=None, labels=None, inputs=None, goal=None,
-                 start=False, host="127.0.0.1", port=8765, open_browser=True, max_fps=8,
+    def __init__(self, train, params, *, title=None, labels=None, inputs=None, scale=None, answer=None,
+                 goal=None, start=False, host="127.0.0.1", port=8765, open_browser=True, max_fps=8,
                  max_frames=300, max_bytes=256 * 2**20, connect=None, key=None):
         self.train = train
         self.store = store = Store(title or "Neural", max_frames, max_bytes)
@@ -45,7 +45,8 @@ class Studio:
         store.progress = {"phase": "ready"}
         if start:
             store.order = dict(store.params)
-        self.options = {"labels": labels, "inputs": inputs, "max_fps": max_fps}
+        self.options = {"labels": labels, "inputs": inputs, "scale": scale, "answer": answer,
+                        "max_fps": max_fps}
         self.watcher = None
         self.server = open_server(store, host, port, connect, key)
         print(f"Neural: {self.server.url}", flush=True)

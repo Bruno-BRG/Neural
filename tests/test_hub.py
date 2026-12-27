@@ -8,6 +8,7 @@ import urllib.request
 import zipfile
 from io import BytesIO
 
+import numpy as np
 import pytest
 import torch
 from torch import nn
@@ -289,6 +290,22 @@ def test_bad_pushes_are_refused(site, monkeypatch):
     assert ana("/api/push", {"title": "y"}, **auth)[0] == 409
 
 
+def test_classic_model_on_the_site(site):
+    svm = pytest.importorskip("sklearn.svm")
+    ana = Browser(site.url).sign_up(site.invite)
+    model = svm.SVC()
+    x = np.random.default_rng(0).normal(size=(60, 2)).round(3)
+    y = (x[:, 0] > 0).astype(int)
+    w = connect(site, ana, model, data=(x, y))
+    model.fit(x, y)
+    rid = w.url.split("/")[-2]
+    until(lambda: site.run(rid).frames)
+    seq = next(iter(site.run(rid).frames))
+    status, data = until(lambda: (lambda r: r[0] == 200 and r)(ana(f"/r/{rid}/api/detail?seq={seq}&node=@map")))
+    assert data["map"]["ring"] and data["score"]["table"]
+    w.close()
+
+
 def test_history_has_a_limit(site, monkeypatch):
     monkeypatch.setattr(hub_module, "MAX_FRAMES", 3)
     ana = Browser(site.url).sign_up(site.invite)
@@ -308,9 +325,10 @@ def test_package_and_notebook(site):
     auth = "Basic " + base64.b64encode(f"neural:{ana.key}".encode()).decode()
     data = ana(f"/pacote/{WHEEL}", raw=True, Authorization=auth)[1]
     names = zipfile.ZipFile(BytesIO(data)).namelist()
-    assert "neural/remote.py" in names and "neural/static/web.js" in names
+    assert "neural/remote.py" in names and "neural/static/web.js" in names and "neural/classic.py" in names
+    assert "neural/static/map.js" in names
     assert "neural/hub.py" not in names
-    for name in ("controle", "eegnet", "brainsniffer"):
+    for name in ("controle", "eegnet", "brainsniffer", "classicos"):
         book = json.loads(ana(f"/{name}_colab.ipynb", raw=True)[1])
         text = "".join("".join(c["source"]) for c in book["cells"])
         assert f'SITE = "{site.url}"' in text and "SEU-SITE" not in text and WHEEL in text

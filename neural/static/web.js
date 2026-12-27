@@ -54,7 +54,10 @@ export function createWeb({ onFocus, onOpen }) {
     for (const k of ["ink", "ink-2", "axis", "surface", "grid", "blue", "neg", "orange"]) tokens[k] = style.getPropertyValue(`--${k}`).trim();
   }
   const unitName = (c, i) => c.tags?.[i] ?? int(c.index ? c.index[i] : i);
-  const label = (c) => (c.type === "Entrada" || c.id === c.type ? c.type : c.id.startsWith(`${c.type}#`) ? c.id : `${c.type} ${c.id}`);
+  const unitText = (c, i) => `${c.unit ?? "neurônio"} ${unitName(c, i)}`; // um modelo clássico tem vizinhos, regras...
+  const PLURAL = { "vetor de suporte": "vetores de suporte", decisão: "decisões" };
+  const label = (c) => (c.type === "Entrada" || c.unit || c.id === c.type ? c.type : c.id.startsWith(`${c.type}#`) ? c.id : `${c.type} ${c.id}`);
+  const short = (ctx, text, room) => { if (ctx.measureText(text).width <= room) return text; while (text.length > 2 && ctx.measureText(`${text}…`).width > room) text = text.slice(0, -1); return `${text}…`; };
   const isOff = (c, i) => c.off?.has(i) ?? false; // o dropout zerou o neurônio inteiro
   const plainName = (t) => t.replace(/alization$/, "").replace(/(Pool)(ing)?\dd$/i, "$1").replace(/_?\dd$/, "").replace(/^relu$/, "ReLU").replace(/^gelu$/, "GELU").replace(/^./, (x) => x.toUpperCase());
 
@@ -148,6 +151,9 @@ export function createWeb({ onFocus, onOpen }) {
       return b;
     });
     const [x0, y0, x1, y1] = [0, 1, 2, 3].map((j) => Math[j < 2 ? "min" : "max"](...boxes.map((b) => b[j])));
+    // Um nome comprido na saída precisa de lugar à direita.
+    const pen = canvas.getContext("2d"); pen.font = "700 20px 'Hanken Grotesk', sans-serif";
+    W -= Math.max(0, Math.min(150, ...[Math.max(0, ...cols.filter((c) => c.names && c.n > 1).flatMap((c) => c.names.map((n) => pen.measureText(n).width)))]) - 34);
     const max = Math.min(1.6, (W - 90) / (x1 - x0), (free.bottom - free.top) / (y1 - y0)), mid = (free.top + free.bottom) / 2, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
     const place = (k, cy) => ({ k, x: W / 2 - mx * k, y: cy - my * k }), cards = W < NARROW ? [] : cols.filter((c) => c.card).map((c) => c.card);
     if (!cards.length) return place(max, mid);
@@ -191,7 +197,7 @@ export function createWeb({ onFocus, onOpen }) {
   }
   function drawCards(ctx, color) {
     const font = "'Hanken Grotesk', sans-serif", pick = lit();
-    const fit = (text, room) => { if (ctx.measureText(text).width <= room) return text; while (text.length > 2 && ctx.measureText(`${text}…`).width > room) text = text.slice(0, -1); return `${text}…`; };
+    const fit = (text, room) => short(ctx, text, room);
     ctx.save(); ctx.shadowBlur = 0; ctx.lineJoin = "round";
     const list = cols.filter((c) => c.card), tone = (c) => (!pick || pick.id === c.id || c.on?.some(Boolean) ? 1 : .4);
     for (const c of list) { // linha do cartão até o anel da camada
@@ -216,7 +222,7 @@ export function createWeb({ onFocus, onOpen }) {
       const text = (t, at, f, fill, align = "left") => { ctx.font = `${f} ${font}`; ctx.fillStyle = fill; ctx.textAlign = align; ctx.fillText(t, align === "left" ? L : R, at); };
       ctx.font = `600 13.5px ${font}`;
       text(fit(ctx.measureText(label(c)).width > R - L && c.type !== "Entrada" ? c.id : label(c), R - L), y + 19, "600 13.5px", color.ink);
-      text(unit == null ? count(c) : `neurônio ${unitName(c, unit)}`, y + 35, "12px", color.soft);
+      text(unit == null ? count(c) : unitText(c, unit), y + 35, "12px", color.soft);
       if (unit != null) text(num(c.values?.[unit]), y + 35, "600 12px", color.ink, "right");
       let at = y + 35;
       if (level > 1 && c.values) { at += 16; text(c.n === 1 ? `média ${num(c.values[0])}` : `de ${num(Math.min(...c.values))} a ${num(Math.max(...c.values))}`, at, "12px", color.soft); }
@@ -496,7 +502,7 @@ export function createWeb({ onFocus, onOpen }) {
         } else if (c.n === 1) { // saída binária: a resposta fica embaixo, longe do nome da camada, sem sair da tela
           ctx.textAlign = "center"; const half = ctx.measureText(c.names[i]).width / 2 + 10;
           ctx.fillText(c.names[i], Math.min(x, canvas.clientWidth - half), kind === "space" && !carded() ? y + c.r * s + 24 : y - c.r * s - 12);
-        } else { ctx.textAlign = "left"; ctx.fillText(c.names[i], x + c.r * s + 10, y + (best ? 7 : 4.5)); }
+        } else { ctx.textAlign = "left"; ctx.fillText(short(ctx, c.names[i], 150), x + c.r * s + 10, y + (best ? 7 : 4.5)); }
       }
     }
     for (const c of cols) if (c.leads && c.r * view.k > 60 && kind === "space") {
@@ -506,11 +512,22 @@ export function createWeb({ onFocus, onOpen }) {
         ctx.font = `600 ${Math.min(13, ((c.r * s * 2) / c.leads.length) * .8)}px ${font}`; ctx.fillText(name, x, y + 4);
       });
     }
-    for (const c of cols) if (c.tags && c.r * view.k > 12 && kind !== "radial") {
-      for (let i = 0; i < c.n; i++) {
+    const used = [];
+    for (const c of cols) if (c.tags && !c.names && c.r * view.k > (c.unit ? 5 : 12) && kind !== "radial") {
+      const order = Array.from({ length: c.n }, (_, i) => i);
+      if (c.unit && c.values) order.sort((a, b) => (c.on?.[b] ?? 0) - (c.on?.[a] ?? 0) || Math.abs(c.values[b]) - Math.abs(c.values[a]));
+      for (const i of order) {
         const inside = kind === "space", [x, y, s] = project(c.x[i], c.y[i] - (inside ? c.r * .62 : 0), c.z[i] - (inside ? c.r * .8 : 0));
         if (!inside && c.per > 1) continue;
         ctx.globalAlpha = c.on?.[i] ? 1 : .35; ctx.fillStyle = LIGHT.ink; ctx.font = `600 ${inside ? Math.min(15, Math.max(9, c.r * s * .3)) : 12}px ${font}`;
+        if (c.unit) { // nomes compridos: sem lugar, fica só o nome dos que mais pesam
+          const size = inside ? 11.5 : 12, right = x + c.r * s * .4 + 6; ctx.font = `600 ${size}px ${font}`;
+          const text = short(ctx, c.tags[i], 170), w = ctx.measureText(text).width, box = inside ? [right, y - 9, right + w, y + 6] : [x - c.r * s - 8 - w, y - 8, x - c.r * s - 8, y + 6];
+          if (used.some((u) => u[0] < box[2] + 6 && u[2] > box[0] - 6 && u[1] < box[3] + 2 && u[3] > box[1] - 2)) continue;
+          used.push(box); ctx.textAlign = "left"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(5,7,15,.75)"; ctx.lineJoin = "round";
+          if (inside) ctx.strokeText(text, box[0], y + 4);
+          ctx.fillText(text, box[0], y + 4); continue;
+        }
         ctx.textAlign = inside ? "left" : "right"; ctx.fillText(c.tags[i], inside ? x : x - c.r * s - 8, y + 4);
       }
     }
@@ -535,7 +552,7 @@ export function createWeb({ onFocus, onOpen }) {
     for (const it of items) {
       const { c } = it, kinds = narrow ? ["activation", "dropout"] : ["norm", "activation", "dropout"];
       const path = c.id.split("."), digits = /^\d+$/.test(path.at(-1)); // nn.Sequential: só o número não diz nada
-      it.name = (narrow && c.type !== "Entrada" && !(digits && path.length < 2) ? path.slice(digits ? -2 : -1).join(".") : label(c));
+      it.name = (narrow && !c.unit && c.type !== "Entrada" && !(digits && path.length < 2) ? path.slice(digits ? -2 : -1).join(".") : label(c));
       if (it.name.length > 34) it.name = `…${it.name.slice(-33)}`; // o fim do nome diz mais que o começo
       it.sub = narrow ? int(c.count) : count(c);
       const steps = c.steps.filter((t) => kinds.includes(t.kind));
@@ -728,7 +745,7 @@ export function createWeb({ onFocus, onOpen }) {
     const here = Math[back ? "ceil" : "floor"](pos + (back ? -1e-6 : 1e-6)), group = ids.filter((id) => byId.get(nodeCol.get(id))?.depth === here);
     return group[Math.min(group.length - 1, Math.floor(Math.abs(pos - here) * group.length))] ?? null;
   }
-  const count = (c) => (c.index ? `${int(c.n)} de ${int(c.count)}` : `${int(c.count)} ${c.count === 1 ? "neurônio" : "neurônios"}`);
+  const count = (c) => (c.unit ? `${c.whole > c.count ? `${int(c.count)} de ` : ""}${int(c.whole ?? c.count)} ${(c.whole ?? c.count) === 1 ? c.unit : PLURAL[c.unit] ?? `${c.unit}s`}` : c.index ? `${int(c.n)} de ${int(c.count)}` : `${int(c.count)} ${c.count === 1 ? "neurônio" : "neurônios"}`);
   function focusSet(c) {
     const pick = lit(), out = new Set(), any = pick.unit == null;
     for (const l of data.links) {
@@ -774,7 +791,7 @@ export function createWeb({ onFocus, onOpen }) {
         }));
     }).filter(Boolean);
     const value = c.values?.[unit];
-    const parts = [h("div", { className: "panel-head" }, h("h2", { textContent: one ? `${label(c)}, neurônio ${unitName(c, unit)}` : label(c) }),
+    const parts = [h("div", { className: "panel-head" }, h("h2", { textContent: one ? `${label(c)}, ${unitText(c, unit)}` : label(c) }),
         h("button", { type: "button", className: "icon", textContent: "×", "aria-label": "Soltar a seleção", onclick: () => setFocus(null) })),
       one ? h("p", { className: "value", textContent: num(value) }) : null,
       h("p", { className: "muted", textContent: one ? "Valor na primeira amostra." : `${count(c)}. Clique em um neurônio para ver as ligações dele.` }), one && c.wave ? waveView(c, unit) : one && c.leads ? tracing(c) : null, stepList(c, unit), ...sides,
@@ -892,7 +909,7 @@ export function createWeb({ onFocus, onOpen }) {
     if (e.pointerType === "mouse") aim(n);
     if (!n || n.unit == null) return hideTip();
     const c = byId.get(n.id);
-    showTip(e, num(c.values?.[n.unit]), `${label(c)}, neurônio ${unitName(c, n.unit)}${isOff(c, n.unit) ? ", desligado pelo dropout" : ""}`);
+    showTip(e, num(c.values?.[n.unit]), `${label(c)}, ${unitText(c, n.unit)}${isOff(c, n.unit) ? ", desligado pelo dropout" : ""}`);
   });
   const release = (e, click) => {
     fingers.delete(e.pointerId);
@@ -969,6 +986,7 @@ export function createWeb({ onFocus, onOpen }) {
         c.n = c.index ? c.index.length : c.count;
         c.max = c.values?.reduce((a, v) => Math.max(a, Math.abs(v)), 0) || 1;
         if (labels && c.nodes.includes("output") && c.n === labels.length) c.names = labels;
+        else if (c.tags && c.nodes.includes("output") && c.n > 1 && c.n <= 30) c.names = c.tags; // grupos
         if (c.nodes.includes("output") && c.n === 1 && prediction) c.names = [prediction.limits ? `${prediction.name} ${prediction.value.toFixed(1).replace(".", ",")}` : prediction[0][0]]; // um número ou uma saída binária
         if (d.inputs && c.type === "Entrada" && c.n === d.inputs.length) c.tags = d.inputs;
         if (c.rows && d.inputs?.length === c.rows.n) c.leads = d.inputs;

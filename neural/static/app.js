@@ -1,4 +1,5 @@
 import { bytes, h, histogram, int, lineChart, mapsView, ms, num, onTheme, paint, s, toggleTheme } from "./charts.js";
+import { createMap } from "./map.js";
 import { createWeb } from "./web.js";
 
 const $ = (id) => document.getElementById(id);
@@ -69,6 +70,7 @@ const web = createWeb({
   onFocus: (id) => { st.node = id; if (st.frame) { renderGraph(); renderCompare(); } },
   onOpen: (id) => { st.node = id; setView("layers"); },
 });
+const map = createMap($("map"));
 // Troca de tela com transição suave, onde o navegador aceita.
 function smooth(fn) { if (document.startViewTransition && !reduced.matches) document.startViewTransition(fn).ready.catch(() => {}); else fn(); } // a troca acontece mesmo sem a transição
 
@@ -81,6 +83,11 @@ function show(frame, animate = false) {
   const g = st.graphs.get(frame.graph);
   if (!g.byId.has(st.node)) st.node = (g.nodes.find((n) => n.size) ?? g.nodes[0]).id;
   if (before?.graph !== frame.graph) buildGraph(g);
+  const classic = isClassic(frame);
+  document.querySelector("[data-view=map]").hidden = !classic;
+  document.querySelector("[data-view=map]").parentElement.classList.toggle("three", classic);
+  if (!classic && st.view === "map") setView("web");
+  if (classic !== isClassic(before)) fillCompare();
   later("frame", renderFrame);
   if (animate && !st.stage) waveStart = performance.now();
   startWave();
@@ -151,10 +158,10 @@ function renderJourney(active) {
     if (i === at) el.setAttribute("aria-current", "step");
     return el;
   }));
-  const now = [v.round > 1 || v.knobs && v.round ? `Treino ${v.round}` : "", p.epoch ? `Época ${int(p.epoch)}${p.epochs ? ` de ${int(p.epochs)}` : ""}` : ""].filter(Boolean).join(" · ");
+  const now = [v.round > 1 || v.knobs && v.round ? `Treino ${v.round}` : "", p.epoch ? `${p.unit === "Etapa" ? "Etapa" : "Época"} ${int(p.epoch)}${p.epochs ? ` de ${int(p.epochs)}` : ""}` : ""].filter(Boolean).join(" · ");
   $("journey-text").textContent = phase === "ready" ? "Pronto para treinar" : now || (v.step ? `Passo ${int(v.step)}` : "");
   const more = phase === "ready" ? "" : v.state === "stopped" ? "Parado antes do fim" : bad ? "Parou com erro" : done ? (v.playground && v.online !== false ? "Modelo pronto para testes" : "Treino concluído")
-    : [p.batch ? `Lote ${int(p.batch)}${p.batches ? ` de ${int(p.batches)}` : ""}${phase === "test" ? " do teste" : ""}` : phase === "prepare" ? "Preparando os dados e o modelo" : "", v.paused ? "em pausa" : p.eta != null && active ? `faltam cerca de ${clock(p.eta)}` : ""].filter(Boolean).join(" · ");
+    : [p.batch ? `${p.unit === "Rodada" ? "Rodada" : "Lote"} ${int(p.batch)}${p.batches ? ` de ${int(p.batches)}` : ""}${phase === "test" ? " do teste" : ""}` : phase === "prepare" ? "Preparando os dados e o modelo" : "", v.paused ? "em pausa" : p.eta != null && active ? `faltam cerca de ${clock(p.eta)}` : ""].filter(Boolean).join(" · ");
   $("journey-more").textContent = more;
   const part = p.phase === "test" ? 1 : p.batches ? p.batch / p.batches : 0;
   $("journey-bar").hidden = !p.epochs;
@@ -163,7 +170,7 @@ function renderJourney(active) {
 function renderFacts() {
   const f = st.frame, g = f && st.graphs.get(f.graph), v = st.status;
   const items = st.mode === "train"
-    ? [["Passo", f ? int(f.step) : "–"], ["Passos/s", v?.rate ? v.rate.toLocaleString("pt-BR", { maximumFractionDigits: v.rate < 10 ? 1 : 0 }) : "–"], ["Taxa de aprendizado", num(f?.lr)]]
+    ? [["Passo", f ? int(f.step) : "–"], ["Passos/s", v?.rate ? v.rate.toLocaleString("pt-BR", { maximumFractionDigits: v.rate < 10 ? 1 : 0 }) : "–"], ...(isClassic(f) ? [] : [["Taxa de aprendizado", num(f?.lr)]])]
     : [["Pesos do passo", f ? int(f.step) : "–"]];
   items.push(["Parâmetros", g ? int(g.total) : "–"]);
   $("facts").replaceChildren(...items.map(([k, x]) => h("div", {}, h("dt", { textContent: k }), h("dd", { textContent: x }))));
@@ -176,8 +183,15 @@ const STAGES = [
   ["backward", "Backward", "O erro volta pela rede e mostra quanto cada peso contribuiu para ele."],
   ["optimizer", "Otimizador", "Cada peso muda um pouco para diminuir o erro."],
 ];
+const CLASSIC = [
+  ["fit", "Ajuste", "O modelo aprende com os dados de treino."],
+  ["forward", "Previsão", "Os dados passam por todas as etapas, da entrada até a resposta."],
+  ["score", "Notas", "O Neural mede os acertos e desenha o mapa."],
+];
+const isClassic = (f) => !!f?.classic;
+const stages = (f = st.frame) => (isClassic(f) ? CLASSIC : STAGES);
 function renderNote() {
-  const text = STAGES.find(([k]) => k === st.stage)?.[2] ?? st.status?.note ?? "";
+  const text = stages().find(([k]) => k === st.stage)?.[2] ?? st.status?.note ?? "";
   $("note").textContent = text; $("note").hidden = !text;
 }
 function pickStage(key) {
@@ -189,9 +203,9 @@ function pickStage(key) {
 }
 function renderPipeline() {
   if (!st.frame) return;
-  const p = st.frame.phases, list = st.mode === "train" ? STAGES : [STAGES[1]];
+  const p = st.frame.phases, every = stages(), list = st.mode === "train" ? every : [every.find(([k]) => k === "forward")];
   const total = list.reduce((a, [k]) => a + (p[k] ?? 0), 0);
-  if ($("pipeline").childElementCount !== list.length) {
+  if ($("pipeline").childElementCount !== list.length || $("pipeline").firstChild.id !== `stage-${list[0][0]}`) {
     $("pipeline").replaceChildren(...list.map(([k, name, text]) => h("button", { type: "button", className: `stage${k === "backward" ? " back" : ""}`, id: `stage-${k}`, title: `${text} Clique para repetir esta etapa.`, "aria-pressed": false, onclick: () => pickStage(k) },
       h("span", { className: "stage-head" }, h("b", { textContent: name }), h("span", { className: "ms" })), h("span", { className: "track" }, h("i")))));
   }
@@ -245,12 +259,12 @@ function buildGraph(g) {
     const special = n.kind === "input" || n.kind === "output", act = /activation=(\w+)/.exec(n.info ?? "")?.[1]; // Keras: ativação dentro da camada
     const el = h("button", { type: "button", className: `node ${n.kind}`, onclick: () => select(n.id) },
       h("span", { className: "text" }, h("span", { className: "type", textContent: n.type }),
-        special || (n.id === n.type && !act) ? null : h("span", { textContent: [n.id, act].filter(Boolean).join(" + "), title: n.id }), shape), flag, thumb);
+        special || n.id.startsWith("modelo.") || (n.id === n.type && !act) ? null : h("span", { textContent: [n.id, act].filter(Boolean).join(" + "), title: n.id }), shape), flag, thumb);
     el.style.cssText = `left:${x}px;top:${y}px;width:${CARD.w}px;height:${CARD.h}px`;
     cards.set(n.id, { el, thumb, flag, shape });
     return el;
   }));
-  $("graph-info").textContent = `${g.nodes.length - 2} operações`;
+  $("graph-info").textContent = plural(g.nodes.length - 2, "operação", "operações");
 }
 const shapeText = (a) => (a.length ? a.join("×") : "escalar");
 function renderGraph() {
@@ -279,6 +293,7 @@ function select(id) {
 const PLAN = {
   train: { ms: 6000, at: { data: [0, .07], forward: [.07, .45], loss: [.45, .54], backward: [.54, .9], optimizer: [.9, 1] } },
   infer: { ms: 2600, at: { forward: [0, 1] } },
+  classic: { ms: 3400, at: { fit: [0, .12], forward: [.12, .9], score: [.9, 1] } },
 };
 let waveTimer = 0, waveStart = 0, wavePaint = 0, waveShown = "";
 function clearWave() {
@@ -296,7 +311,7 @@ function tick(now) {
   waveTimer = requestAnimationFrame(tick);
   if (now - wavePaint < (web.fast() ? 12 : 30) || !st.frame) return; // sem placa de vídeo, 30 quadros por segundo poupam o processador
   wavePaint = now;
-  const plan = PLAN[st.mode], [from, to] = plan.at[st.stage] ?? [0, 1];
+  const plan = PLAN[st.mode === "train" && isClassic(st.frame) ? "classic" : st.mode], [from, to] = plan.at[st.stage] ?? [0, 1];
   const length = Math.max(1100, plan.ms * (to - from)), t = from + ((Math.max(0, now - waveStart) % length) / length) * (to - from);
   const [stage, [a, b]] = Object.entries(plan.at).find(([, r]) => t < r[1]) ?? Object.entries(plan.at).at(-1);
   const v = (t - a) / (b - a), forward = stage === "forward", ids = [...cards.keys()];
@@ -316,7 +331,7 @@ let loading = false, detailKey = "", parts = null;
 async function loadDetail() {
   if (loading || !st.frame) return;
   loading = true;
-  const { seq } = st.frame, node = st.view === "web" ? "@web" : st.node;
+  const { seq } = st.frame, node = { web: "@web", map: "@map" }[st.view] ?? st.node;
   try {
     if (st.detail?.seq !== seq || st.detail.node !== node) {
       const r = await fetch(`api/detail?seq=${seq}&node=${encodeURIComponent(node)}`);
@@ -332,7 +347,12 @@ async function loadDetail() {
     if (st.frame.seq !== seq) loadDetail();
     return;
   }
-  if (st.frame.seq !== seq || st.view === "web" || st.node !== node) {
+  if (st.view === "map" && node === "@map") {
+    if (st.detail.data) map.update(st.detail.data);
+    if (st.frame.seq !== seq) loadDetail();
+    return;
+  }
+  if (st.frame.seq !== seq || st.view !== "layers" || st.node !== node) {
     if (st.view === "layers" && st.node === node && st.frames.has(seq) && st.frames.get(seq).graph === st.frame.graph && st.detail.data) renderDetail(st.frames.get(seq));
     return loadDetail();
   }
@@ -353,7 +373,7 @@ function buildDetail(n, data) {
   const alerts = h("ul", { className: "alerts" }), stats = h("dl", { className: "stats" });
   const p = { alerts, stats, act: valueSection(n.kind === "input" ? "Entrada (primeira amostra)" : "Ativação"),
     grad: valueSection("Gradiente da loss nesta saída"), att: null, params: [], trends: null };
-  const els = [h("div", { className: "detail-title" }, h("h2", { textContent: n.type }), h("span", { className: "muted", textContent: n.kind === "module" || n.kind === "op" ? n.id : "" })),
+  const els = [h("div", { className: "detail-title" }, h("h2", { textContent: n.type }), h("span", { className: "muted", textContent: (n.kind === "module" || n.kind === "op") && !n.id.startsWith("modelo.") ? n.id : "" })),
     n.info ? h("p", { className: "muted", textContent: n.info }) : null, alerts, stats, p.act.el];
   if (data.attention) { p.att = mapsView(); els.push(section("Pesos de atenção", p.att.el)); }
   els.push(p.grad.el);
@@ -397,7 +417,7 @@ const MEASURES = {
   zeros: { name: "Zeros na ativação", get: (d) => d.act.zeros, fmt: (v) => `${num(v * 100)}%`, max: 1 },
 };
 function fillCompare() {
-  const keep = $("compare").value, list = Object.entries(MEASURES).filter(([, m]) => st.mode === "train" || !m.train);
+  const keep = $("compare").value, list = Object.entries(MEASURES).filter(([k, m]) => !(isClassic(st.frame) && k === "time") && (st.mode === "train" && !isClassic(st.frame) || !m.train));
   $("compare").replaceChildren(...list.map(([k, m]) => h("option", { value: k, textContent: m.name })));
   if (list.some(([k]) => k === keep)) $("compare").value = keep;
 }
@@ -410,7 +430,7 @@ function renderCompare() {
   if (key !== cmpKey || !box.childElementCount) {
     cmpKey = key;
     box.replaceChildren(...rows.map(([n]) => h("button", { type: "button", className: "cmp", onclick: () => select(n.id), title: `${n.type} ${n.id}` },
-      h("span", { textContent: n.kind === "input" || n.kind === "output" || n.id === n.type ? n.type : `${n.id} ${n.type}` }), h("span", { className: `rail${m.log ? " log" : ""}` }, h("i")), h("span"))),
+      h("span", { textContent: n.kind === "input" || n.kind === "output" || n.id === n.type || n.id.startsWith("modelo.") ? n.type : `${n.id} ${n.type}` }), h("span", { className: `rail${m.log ? " log" : ""}` }, h("i")), h("span"))),
       m.log && rows.length ? h("div", { className: "cmp-scale muted" }, h("span"), h("span", { textContent: "log" }), h("span")) : "",
       rows.length ? "" : h("p", { className: "muted", textContent: "Sem dados para esta medida neste quadro." }));
   }
@@ -835,7 +855,7 @@ async function studio(body) {
   catch (e) { waiting = null; $("studio-error").textContent = e.message; $("studio-error").hidden = false; renderStatus(); return false; }
 }
 function renderKnobNote() {
-  const v = st.status, live = v.knobs.filter((k) => k.live).map((k) => k.label), running = v.state === "running";
+  const v = st.status, live = [...new Set(v.knobs.filter((k) => k.live).map((k) => k.label))], running = v.state === "running";
   const later = v.knobs.filter((k) => dirty.has(k.name) && !(k.live && running)).map((k) => k.label);
   $("knob-note").textContent = !running ? "" : later.length ? `${later.join(", ")}: ${later.length === 1 ? "vale" : "valem"} ao refazer o treino.`
     : live.length ? `${live.join(", ")}: ${live.length === 1 ? "muda" : "mudam"} na hora. O resto vale ao refazer.` : "Para usar outros valores, refaça o treino.";
@@ -897,6 +917,7 @@ onTheme(() => {
   if (!st.frame) return;
   renderGraph();
   if (st.view === "layers" && st.detail?.data) renderDetail(st.frame);
+  map.draw();
 });
 addEventListener("keydown", (e) => {
   if (e.key === "Escape" && ["web-unit", "web-column"].includes(e.target.id)) { e.target.blur(); web.release(); return; }
@@ -912,9 +933,10 @@ function setView(view) {
   smooth(() => {
     st.view = view;
     for (const o of document.querySelectorAll("[data-view]")) o.setAttribute("aria-pressed", o.dataset.view === view);
-    $("detail").hidden = view === "web";
+    $("detail").hidden = view !== "layers";
+    $("map").hidden = view !== "map";
     $("web").hidden = view !== "web";
-    web.show(view === "web");
+    web.show(view === "web"); map.show(view === "map");
     loadDetail();
   });
 }

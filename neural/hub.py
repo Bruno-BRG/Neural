@@ -33,9 +33,10 @@ from . import knobs
 from .server import FILES, STATIC, Handler, Server
 from .store import Store
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 WHEEL = f"neural_watch-{VERSION}-py3-none-any.whl"
-NOTEBOOKS = {"/controle_colab.ipynb", "/eegnet_colab.ipynb", "/brainsniffer_colab.ipynb"}
+NOTEBOOKS = {"/controle_colab.ipynb", "/eegnet_colab.ipynb", "/brainsniffer_colab.ipynb",
+             "/classicos_colab.ipynb"}
 SITE = {"/site.css": "text/css", "/site.js": "text/javascript", "/hero.webp": "image/webp"}
 MAX_PUSH, MAX_TEXT = 24 * 2**20, 96 * 2**20   # envio comprimido e aberto
 MAX_FRAMES, MAX_BYTES = 120, 48 * 2**20       # guardados por treino

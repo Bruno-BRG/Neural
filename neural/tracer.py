@@ -19,7 +19,7 @@ PASSTHROUGH = {
 }
 ALIASES = {"iadd": "add", "radd": "add", "imul": "mul", "rmul": "mul", "isub": "sub",
            "rsub": "sub", "truediv": "div", "rtruediv": "div", "itruediv": "div",
-           "concat": "cat", "concatenate": "cat", "scaled_dot_product_attention": "attention"}
+           "setitem": "cat", "concat": "cat", "concatenate": "cat", "scaled_dot_product_attention": "attention"}
 
 
 def tensors(value):
@@ -41,6 +41,8 @@ class OpMode(TorchFunctionMode):
         kwargs = kwargs or {}
         out = func(*args, **kwargs)
         if not self._skip():
-            name = getattr(func, "__name__", "op").strip("_")
+            if out is None and args and getattr(func, "__name__", "") == "__setitem__":
+                out = args[0]  # `x[i] = y` muda o x
+            name = getattr(func, "__name__", "op").split(".")[0].strip("_")
             self._on_op(ALIASES.get(name, name), args, kwargs, out)
         return out

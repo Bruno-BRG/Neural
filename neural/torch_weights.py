@@ -6,6 +6,7 @@ from torch import nn
 from .web import Weights, block_diag
 
 CONV_OPS = {"conv1d", "conv2d", "conv3d"}
+MIXERS = {"einsum", "matmul", "mm", "bmm", "tensordot", "bilinear", "linear", *CONV_OPS}  # misturam neurônios
 UP_CONVS = nn.modules.conv._ConvTransposeNd
 CONVS = (nn.Conv1d, nn.Conv2d, nn.Conv3d, UP_CONVS)
 RECURRENT = (nn.RNNBase, nn.RNNCellBase)
@@ -14,6 +15,8 @@ FEATURES_LAST = (nn.Linear, nn.MultiheadAttention, nn.EmbeddingBag, nn.Bilinear,
 
 def dense(t):
     """Tensor comum, a partir de um esparso, quantizado ou com linhas de tamanhos diferentes."""
+    while torch._C._functorch.is_functorch_wrapped_tensor(t):  # dentro de vmap ou grad
+        t = torch._C._functorch.get_unwrapped(t)
     if t.is_nested:
         return torch.nested.to_padded_tensor(t, 0.0)
     if t.is_quantized:
@@ -52,7 +55,7 @@ def role(module):
         return "conv"
     if isinstance(module, nn.Embedding):
         return "embedding"
-    if isinstance(module, FEATURES_LAST):
+    if isinstance(module, FEATURES_LAST) or type(module).__name__.endswith("Linear"):
         return "features"
     # Camada que mistura neurônios de uma forma que a ferramenta não conhece.
     return "matrix" if any(p.dim() >= 2 for p in module.parameters(recurse=False)) else None
@@ -82,6 +85,8 @@ def read(name, module, args, kwargs, out, params):
         return None
     if isinstance(module, nn.Linear):
         return Weights(to_numpy(module.weight), _first(x), total)
+    if callable(getattr(module, "weight", None)) and type(module).__name__.endswith("Linear"):  # quantizada
+        return Weights(to_numpy(module.weight()), _first(x), total)
     if type(module).__name__ == "Conv1D" and module.weight.dim() == 2:  # GPT-2, Hugging Face
         return Weights(to_numpy(module.weight).T, _first(x), total)
     if isinstance(module, CONVS):

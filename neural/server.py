@@ -11,6 +11,7 @@ FILES = {"/": ("index.html", "text/html"),
          "/app.js": ("app.js", "text/javascript"),
          "/web.js": ("web.js", "text/javascript"),
          "/scene.js": ("scene.js", "text/javascript"),
+         "/map.js": ("map.js", "text/javascript"),
          "/charts.js": ("charts.js", "text/javascript"),
          "/style.css": ("style.css", "text/css"),
          "/font.woff2": ("font.woff2", "font/woff2")}

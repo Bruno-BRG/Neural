@@ -1,6 +1,7 @@
 # Neural
 
-Veja uma rede neural PyTorch ou TensorFlow/Keras por dentro, em tempo real, no treino e na inferência.
+Veja um modelo por dentro, em tempo real, no treino e na inferência: redes neurais PyTorch e
+TensorFlow/Keras, SVM, vizinhos (KNN), regressões, árvores, boosting, grupos e outros.
 
 ![Treino](docs/treino.png)
 
@@ -57,6 +58,43 @@ def train_step(x, y):
 O `model.fit` compila cada passo, e um passo compilado não mostra o que ocorre dentro dele. Por
 isso, a ferramenta executa os passos capturados em modo eager. Os outros passos continuam
 compilados.
+
+### ML clássico: SVM, KNN, regressões, árvores
+
+```python
+from sklearn.svm import SVC
+
+model = SVC()
+w = neural.watch(model, data=(X_test, y_test), labels=["gato", "cachorro"])
+model.fit(X, y)               # aparece sem outras mudanças
+w.wait()
+```
+
+`data` é opcional. Com esses exemplos, a tela mostra as notas do teste e você escolhe amostras na
+inferência. A tela mostra as partes de verdade do modelo:
+
+| Modelo | O que aparece como camada |
+| --- | --- |
+| SVM | os vetores de suporte e o peso de cada um na decisão |
+| KNN | os vizinhos que votam |
+| Regressão linear, Ridge, Lasso, logística | a parte de cada entrada na resposta |
+| Árvore | as regras de cada nível e o caminho da amostra |
+| Floresta, boosting, votação, stacking | cada árvore ou modelo que participa |
+| Naive Bayes, processo gaussiano, MLP | as evidências, os exemplos parecidos, as camadas |
+| KMeans, mistura gaussiana, DBSCAN | os centros e os grupos |
+| XGBoost, LightGBM, CatBoost | a contribuição das entradas e cada rodada do treino |
+| statsmodels, `Pipeline`, `GridSearchCV`, texto | as etapas, os coeficientes, as palavras |
+| Outro objeto com `fit` ou `predict`, ou uma função | o efeito medido de cada entrada |
+
+A aba **Mapa** mostra as regiões de decisão, a tabela de erros, a importância das entradas e o motivo
+da resposta atual.
+
+![Mapa de um KNN](docs/mapa.png)
+
+- `w.learn(X, y, parts=10)` treina com cada vez mais exemplos. A curva mostra se mais dados ajudam.
+- `w.show(X)` mostra um modelo que já está treinado.
+- `neural.studio` funciona do mesmo modo. O notebook `classicos_colab.ipynb`, no painel do site,
+  compara oito tipos de modelo.
 
 ### Google Colab, pelo site
 
@@ -295,7 +333,12 @@ servidor**, com os dados na pasta `/data`.
 
 ## Limites
 
-- O modelo deve ser um `torch.nn.Module` ou um `keras.Model`. A entrada e a saída podem ser de qualquer tipo.
+- O modelo deve ser um `torch.nn.Module`, um `keras.Model`, um objeto com `fit` ou `predict`, ou uma
+  função. A entrada e a saída podem ser de qualquer tipo.
+- ML clássico: com mais de duas entradas, o mapa é um corte pelos dois eixos principais dos dados.
+- ML clássico: a importância e o motivo são medidas do modelo. Eles não provam causa.
+- `torch.compile`: chame `watch` antes do primeiro passo. Nos quadros capturados, o modelo roda sem
+  a compilação. TorchScript não foi testado.
 - A tela mostra até 8 partes de uma resposta e resume tensores e textos grandes.
 
 - TensorFlow: a ferramenta precisa do Keras 3 (TensorFlow 2.16 ou mais novo). Ela não aceita Keras
@@ -313,7 +356,7 @@ servidor**, com os dados na pasta `/data`.
 - Em cada quadro de treino capturado, a memória recebe uma cópia temporária dos pesos.
 - A atenção só aparece se o modelo pedir os pesos: `need_weights=True` em PyTorch e
   `return_attention_scores=True` em Keras.
-- GPU, `torch.compile` e treino distribuído não foram testados. Com `tf.distribute` em vários
+- GPU e treino distribuído não foram testados. Com `tf.distribute` em vários
   dispositivos, não há captura.
 - Se o treino estiver em pausa e você fechar o navegador, ele continua em pausa. Abra o endereço
   de novo para continuar.

@@ -11,6 +11,12 @@ const hue = (i) => (HUES[document.documentElement.dataset.theme === "dark" ? "da
 const percent = (v) => `${num(+(v * 100).toFixed(1))}%`;
 const SHARE = /^(acertos|F1|diferentes)/; // notas que são partes de um todo
 
+// A mesma escala de cor vale para o fundo e para os pontos.
+const range = (m) => {
+  const v = [...(m.heat ?? []), ...(m.points.tag ?? []), ...(m.test?.tag ?? [])].filter((x) => x != null);
+  return [Math.min(...v), Math.max(...v)];
+};
+
 export function createMap(box) {
   const canvas = h("canvas", { role: "img" }), keys = h("div", { className: "map-keys" }), title = h("h2"), cut = h("p", { className: "muted" });
   const plot = h("div", { className: "map-plot" }, h("div", { className: "panel-head" }, title), h("div", { className: "map-stage" }, canvas), keys, cut);
@@ -48,8 +54,7 @@ export function createMap(box) {
     const left = L + 8, [[x0, y0], [x1, y1]] = m.box, X = (v) => left + ((v - x0) / (x1 - x0)) * (W - left), Y = (v) => (H - B) * (1 - (v - y0) / (y1 - y0));
     ctx.save(); ctx.beginPath(); ctx.roundRect(left, 0, W - left, H - B, 8); ctx.clip();
     ctx.fillStyle = css("--raised"); ctx.fillRect(left, 0, W, H);
-    const values = m.heat ?? (m.names ? null : [...(m.points.tag ?? []), ...(m.test?.tag ?? [])]), real = values?.filter((v) => v != null) ?? [];
-    const lo = Math.min(...real), hi = Math.max(...real), heat = (v) => seqColor(hi > lo ? .12 + .88 * (v - lo) / (hi - lo) : .5);
+    const [lo, hi] = m.names ? [0, 1] : range(m), heat = (v) => seqColor(hi > lo ? .12 + .88 * (v - lo) / (hi - lo) : .5);
     if (m.grid) {
       const [gw, gh] = m.grid, cw = (W - left) / (gw - 1), ch = (H - B) / (gh - 1); // cada célula fica em volta do ponto calculado
       for (let r = 0; r < gh; r++) for (let c = 0; c < gw; c++) {
@@ -120,7 +125,7 @@ export function createMap(box) {
     keys.replaceChildren(...(names ?? []).slice(0, HUES.light.length).map((n, i) => chip(hue(i), n)), ...(extra ? [chip(css("--axis"), "outras classes")] : []),
       ...(m?.test ? [chip("", "teste", "test")] : []), ...(m?.ring?.length ? [chip("", "vetor de suporte", "ring")] : []), ...(m?.centers ? [chip("", "centro", "plus")] : []),
       ...(data.near ? [chip("", "vizinho que vota", "line")] : []), ...(data.sample ? [chip("", "amostra atual", "star")] : []));
-    if (m?.heat) { const v = m.heat.filter((x) => x != null), i = h("i"); i.style.background = `linear-gradient(90deg, ${[.12, .4, .7, 1].map(seqColor)})`; keys.prepend(h("span", { className: "map-scale" }, num(Math.min(...v)), i, num(Math.max(...v)))); }
+    if (m?.heat) { const v = range(m), i = h("i"); i.style.background = `linear-gradient(90deg, ${[.12, .4, .7, 1].map(seqColor)})`; keys.prepend(h("span", { className: "map-scale" }, num(v[0]), i, num(v[1]))); }
     cut.textContent = !m && !data.curve ? "Este modelo não tem um mapa: a entrada não é uma tabela de números."
       : m?.cut != null ? `O modelo tem mais de duas entradas. O mapa é um corte pelos dois eixos principais, que mostram ${percent(m.cut)} da variação dos dados. Um ponto pode parecer do lado errado.` : "";
     canvas.setAttribute("aria-label", `${title.textContent}. ${(names ?? []).join(", ")}`);

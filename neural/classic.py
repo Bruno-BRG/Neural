@@ -304,6 +304,9 @@ class ClassicWatcher(Watcher):
         self._ready = False
         return super().playground(*args, **kwargs)
 
+    def _image_size(self, shape):
+        return (1, *shape) if len(shape) == 2 else tuple(shape)
+
     # ================= API =================
     def show(self, x):
         """Mostra o modelo com estas amostras, sem treinar."""
@@ -435,7 +438,10 @@ class ClassicWatcher(Watcher):
 
     def _drawing(self, pixels, shape, preprocess):
         x = pixels.reshape(shape)
-        return preprocess(x) if preprocess else x
+        x = np.asarray(preprocess(x)) if preprocess else x
+        like = (self._test or self._seen or (None,))[0]
+        # Uma tabela tem um pixel em cada coluna.
+        return x.reshape(-1) if x.ndim > 1 and np.ndim(like) == 2 else x
 
     def _predict(self, x):
         if self._runner is not None:

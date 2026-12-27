@@ -33,7 +33,7 @@ from . import knobs
 from .server import FILES, STATIC, Handler, Server
 from .store import Store
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 WHEEL = f"neural_watch-{VERSION}-py3-none-any.whl"
 NOTEBOOKS = {"/controle_colab.ipynb", "/eegnet_colab.ipynb", "/brainsniffer_colab.ipynb",
              "/classicos_colab.ipynb", "/floresta_colab.ipynb", "/svm_colab.ipynb",

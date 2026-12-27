@@ -33,9 +33,9 @@ from . import knobs
 from .server import FILES, STATIC, Handler, Server
 from .store import Store
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 WHEEL = f"neural_watch-{VERSION}-py3-none-any.whl"
-NOTEBOOKS = {"/controle_colab.ipynb", "/eegnet_colab.ipynb"}
+NOTEBOOKS = {"/controle_colab.ipynb", "/eegnet_colab.ipynb", "/brainsniffer_colab.ipynb"}
 SITE = {"/site.css": "text/css", "/site.js": "text/javascript", "/hero.webp": "image/webp"}
 MAX_PUSH, MAX_TEXT = 24 * 2**20, 96 * 2**20   # envio comprimido e aberto
 MAX_FRAMES, MAX_BYTES = 120, 48 * 2**20       # guardados por treino
@@ -264,6 +264,9 @@ class RunStore(Store):
             "image": [int(v) for v in play["image"]][:3] if play.get("image") else None,
             "samples": int(play.get("samples") or 0),
             "labels": [str(v)[:80] for v in play["labels"][:1000]] if play.get("labels") else None,
+            "free": {"hint": str(play["free"]["hint"])[:400], "text": bool(play["free"].get("text")),
+                     "copy": bool(play["free"].get("copy"))} if play.get("free") else None,
+            "scale": str(play["scale"])[:40] if play.get("scale") else None,
             "window": {"channels": [str(v)[:40] for v in play["window"]["channels"][:256]],
                        "length": int(play["window"]["length"]),
                        "prepare": bool(play["window"].get("prepare"))} if play.get("window") else None}
@@ -507,6 +510,9 @@ class SiteHandler(Handler):
     def _cookie(self, value, age):
         secure = "; Secure" if self._https() else ""
         return f"neural={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
+
+    def _accepts_input(self):  # um envio grande, só de quem tem conta
+        return super()._accepts_input() and bool(self._user())
 
     def _user(self):
         """Conta de quem abriu a página, ou None."""

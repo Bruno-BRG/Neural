@@ -250,6 +250,22 @@ svg.chart g:hover > .bar { opacity: .7; }
 .cmp .rail i { position: absolute; left: 0; top: 1px; height: 10px; border-radius: 0 4px 4px 0; background: var(--blue); transition: width .3s var(--ease), left .3s var(--ease); }
 .cmp .rail.log::before { content: ""; position: absolute; left: 0; right: 0; top: 5.5px; height: 1px; background: var(--grid); }
 .cmp .rail.log i { width: 10px; border-radius: 50%; margin-left: -5px; }
+#pred-scale { padding: 6px 6px 0; }
+#pred-scale .bands { display: flex; font-size: 12.5px; color: var(--ink-2); }
+#pred-scale .bands span { text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pred-scale .bands [aria-current] { color: var(--ink); font-weight: 650; }
+#pred-scale .track { position: relative; height: 22px; }
+#pred-scale .track::before { content: ""; position: absolute; inset: 9px 0; border-radius: 2px; background: var(--grid); }
+#pred-scale .track b { position: absolute; top: 5px; width: 1px; height: 12px; background: var(--axis); }
+#pred-scale .guess, #pred-scale .right { display: inline-block; width: 14px; height: 14px; border-radius: 50%; }
+#pred-scale .track i { position: absolute; top: 4px; margin-left: -7px; transition: left .3s var(--ease); }
+#pred-scale .guess { background: var(--blue); box-shadow: 0 0 0 2px var(--surface); }
+#pred-scale .right { border: 2px solid var(--ink); background: var(--surface); }
+#pred-scale .limits { position: relative; height: 18px; font-size: 12px; color: var(--ink-2); }
+#pred-scale .limits span { position: absolute; transform: translateX(-50%); }
+#pred-scale .keys { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+#pred-scale .keys i { width: 10px; height: 10px; }
+#pred-scale .keys i:not(:first-child) { margin-left: 10px; }
 #pred-members h3 { margin: 14px 0 4px; }
 #pred-bars .cmp, #pred-members .cmp { grid-template-columns: var(--label) minmax(0, 1fr) 62px; }
 .cmp-scale { display: flex; justify-content: space-between; margin: 4px 76px 0 118px; }
@@ -263,6 +279,16 @@ svg.chart g:hover > .bar { opacity: .7; }
 .knob input[type="range"] { margin: 6px 0; }
 #pick { margin-bottom: 10px; }
 #window-area { margin-top: 8px; }
+#free-area .row, #free-text { margin-top: 8px; }
+#free-area .row button { padding-inline: 6px; }
+textarea { width: 100%; font: 13px/1.5 ui-monospace, monospace; color: var(--ink); background: var(--raised); border: 1px solid var(--axis); border-radius: 9px; padding: 8px 10px; resize: vertical; }
+.quote { border-left: 2px solid var(--axis); padding-left: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow: auto; }
+#pred-parts > div + div, #pred-parts.more { margin-top: 14px; }
+#pred-parts h3 { font-size: 13px; margin: 0 0 4px; }
+#pred-parts h3 span { font-weight: 400; }
+#pred-parts pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow: auto; }
+#pred-parts .values { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#pred-parts .picture { display: block; width: 100%; max-width: 256px; border-radius: 6px; image-rendering: pixelated; }
 #window-note, #window-own, #edit { margin-top: 10px; }
 #edit p { margin: 10px 0 6px; }
 .chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; }

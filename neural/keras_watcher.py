@@ -22,7 +22,7 @@ import tensorflow as tf  # noqa: E402
 from tensorflow.python.eager import record  # noqa: E402
 from tensorflow.python.framework import op_callbacks  # noqa: E402
 
-from . import keras_weights, summary  # noqa: E402
+from . import anything, keras_weights, summary  # noqa: E402
 from .watcher import Watcher  # noqa: E402
 from .web import Weights  # noqa: E402
 
@@ -37,7 +37,14 @@ NAMES = {"ConcatV2": "cat", "RealDiv": "div", "BatchMatMulV2": "matmul", "BatchM
 
 
 def tensors(value):
-    return [t for t in tf.nest.flatten(value) if isinstance(t, tf.Tensor)]
+    """Todos os tensores dentro de uma estrutura, também os de um tf.RaggedTensor ou de um objeto."""
+    found = []
+    for leaf in tf.nest.flatten(value, expand_composites=True):
+        if isinstance(leaf, tf.Tensor):
+            found.append(leaf)
+        elif not type(leaf).__module__.startswith(("tensorflow", "keras")) and anything.children(leaf):
+            found += [t for _, t in anything.walk(leaf, tf.is_tensor) if isinstance(t, tf.Tensor)]
+    return found
 
 
 def _patch(obj, name, make):
@@ -112,6 +119,8 @@ class KerasWatcher(Watcher):
     def _array(self, t, layer=None):
         if isinstance(t, tf.IndexedSlices):
             t = tf.convert_to_tensor(t)
+        if t.dtype.base_dtype in (tf.string, tf.variant, tf.resource):
+            return summary.Opaque([d or 0 for d in t.shape])
         layout = getattr(layer, "data_format", None)
         last = self._channels_last if layout is None else layout == "channels_last"
         return summary.Array(t.numpy(), channels_last=last)
@@ -286,13 +295,11 @@ class KerasWatcher(Watcher):
             finally:
                 self._stop_pass()
             outs = tensors(out)
-            if not outs:
-                return out
             sources = rec.tags.sources(outs)
-            array = self._array(outs[0])
+            array = self._array(outs[0]) if outs else None
             if mode == "train":
                 out = self._probe(out, lambda g: self._mark_backward(rec))
-            self._end_forward(rec, sources, array)
+            self._end_forward(rec, sources, array, output=out)
             return out
         finally:
             self._depth -= 1
@@ -587,4 +594,31 @@ class KerasWatcher(Watcher):
 
     def _predict(self, x):
         options = {"training": False} if self.model._call_has_training_arg else {}
-        self.model(np.asarray(x)[None], **options)
+        if self._runner is not None:
+            return self._runner(x)
+
+        def batch(v):
+            v = np.asarray(v)
+            return tf.constant([v.item()]) if v.dtype.kind in "SU" else v[None]
+        x = np.asarray(x) if anything.numbers(x) else x
+        x = anything.rebuild(x, lambda v: v if v is None else batch(v))
+        inputs = getattr(self.model, "inputs", None)
+        if isinstance(x, tuple) and inputs is not None and len(inputs) == len(x):
+            x = list(x)
+        self.model(x, **options)
+
+    def _is_tensor(self, x):
+        return tf.is_tensor(x)
+
+    def _plain(self, x):
+        if not tf.is_tensor(x):
+            return None
+        if isinstance(x, tf.RaggedTensor):
+            x = x.to_tensor()
+        elif isinstance(x, tf.SparseTensor):
+            x = tf.sparse.to_dense(x)
+        a = np.asarray(x)
+        return a.astype(np.float32) if a.dtype.kind == "V" else a  # bfloat16
+
+    def _answers(self, output):
+        return [self._array(t) for t in tensors(output)]

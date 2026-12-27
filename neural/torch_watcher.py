@@ -1,12 +1,15 @@
 """Captura de modelos PyTorch: ativações, gradientes, pesos e tempos."""
 
+import inspect
 import math
+import sys
 import time
 
+import numpy as np
 import torch
 from torch import nn
 
-from . import summary, torch_weights
+from . import anything, summary, torch_weights
 from .multi import Team
 from .torch_weights import to_float, to_numpy
 from .tracer import PASSTHROUGH, OpMode, tensors
@@ -17,7 +20,7 @@ class TorchArray(summary.Array):
     """Faz as contas do tensor inteiro onde ele está e copia só a parte mostrada."""
 
     def __init__(self, t, batch_axis=0):
-        self.raw, self.batch_axis = t.detach(), batch_axis
+        self.raw, self.batch_axis = torch_weights.dense(t.detach()), batch_axis
 
     @property
     def size(self):
@@ -117,7 +120,10 @@ class TorchWatcher(Watcher):
             self.store.set(state="running")
         if not self._should_capture(mode):
             return
-        rec = self._begin(mode, [(t, TorchArray(t)) for t in tensors((args, kwargs))])
+        given = list(tensors((args, kwargs)))
+        if self._origin == "model":  # para montar os testes do mesmo modo
+            self._call = (len(args), list(kwargs), given[0].dim() if given else None)
+        rec = self._begin(mode, [(t, TorchArray(t)) for t in given])
         self._mode = OpMode(self._on_op, lambda: self._busy or self._leaf > 0)
         self._mode.__enter__()
         rec.t_start = time.perf_counter()
@@ -131,12 +137,12 @@ class TorchWatcher(Watcher):
             self._mode.__exit__(None, None, None)
             self._mode = None
             out = next(tensors(output), None)
-            if out is None:  # o forward terminou com erro
+            if output is None and sys.exc_info()[0] is not None:  # o forward terminou com erro
                 return
-            if rec.mode == "train" and out.requires_grad:
+            if rec.mode == "train" and out is not None and out.requires_grad:
                 out.register_hook(lambda g: self._mark_backward(rec))
-            self._end_forward(rec, rec.tags.sources(tensors(output)), TorchArray(out),
-                              self._members())
+            self._end_forward(rec, rec.tags.sources(tensors(output)),
+                              None if out is None else TorchArray(out), self._members(), output)
         # Script só de inferência: pausa e velocidade controlam cada chamada.
         if self._origin == "model" and self.store.step == 0 and not self._forwarded:
             self._gate()
@@ -270,8 +276,31 @@ class TorchWatcher(Watcher):
                 group["lr"] = value
 
     # ================= testes =================
+    _call = None   # (argumentos, nomes, dimensões do primeiro tensor) na última chamada do programa
+
     def _numpy(self, x):
         return to_numpy(x) if torch.is_tensor(x) else super()._numpy(x)
+
+    def _is_tensor(self, x):
+        return torch.is_tensor(x)
+
+    def _plain(self, x):
+        if not torch.is_tensor(x):
+            return None
+        x = torch_weights.dense(x.detach()).cpu().resolve_conj().resolve_neg()
+        try:
+            return x.numpy()
+        except TypeError:  # bfloat16 e outros tipos que o NumPy não tem
+            return x.float().numpy()
+
+    def _answers(self, output):
+        return [TorchArray(t) for t in tensors(output)]
+
+    def _spec(self, x):
+        if not torch.is_tensor(x):
+            return super()._spec(x)
+        a = self._plain(x[:0] if x.dim() and x.layout == torch.strided and not x.is_nested else x)
+        return tuple(x.shape), a.dtype, lambda v: torch.from_numpy(np.array(v)).to(x.dtype)
 
     def _members(self):
         if not isinstance(self.model, Team) or len(self.model.outputs) < 2:
@@ -282,13 +311,61 @@ class TorchWatcher(Watcher):
         x = torch.from_numpy(pixels)[None].expand(*shape).clone()
         return preprocess(x) if preprocess else x
 
+    def _arguments(self, x, device):
+        """Um lote com uma amostra, dado ao modelo como o programa faz."""
+        count, names, dims = self._call or (None, [], None)
+        if x is None and (count == 0 or count is None and not self._needed()):
+            return (), {}
+        first = next(tensors(x), None)
+        alone = first is not None and dims is not None and first.dim() == dims  # sem o eixo do lote
+
+        def batch(v):
+            if isinstance(v, (np.ndarray, np.generic)) and v.dtype.kind in "biufc":
+                v = torch.from_numpy(np.array(v))
+            elif isinstance(v, (bool, int, float, complex)):
+                return torch.tensor(v if alone else [v], device=device)
+            if torch.is_tensor(v):
+                return (v if alone else v.unsqueeze(0)).to(device)
+            return [v] if isinstance(v, (str, bytes)) and not alone else v
+
+        if anything.numbers(x):
+            x = torch.as_tensor(x)
+            alone = x.dim() == dims
+        x = anything.rebuild(x, batch)
+        if isinstance(x, dict) and (names and not count or count is None and self._takes(x)):
+            return (), dict(x)
+        if isinstance(x, (tuple, list)) and len(x) > 1 and (
+                count == len(x) if count is not None else self._needed() == len(x)):
+            return tuple(x), {}
+        if isinstance(x, (tuple, list)) and names and count is not None and count + len(names) == len(x):
+            return tuple(x[:count]), dict(zip(names, x[count:]))
+        return (x,), {}
+
+    def _parameters(self):
+        try:
+            return [p for p in inspect.signature(self.model.forward).parameters.values()
+                    if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+        except (TypeError, ValueError):
+            return []
+
+    def _needed(self):
+        """Quantos valores o forward exige."""
+        return sum(p.default is p.empty for p in self._parameters())
+
+    def _takes(self, names):
+        """O forward tem um parâmetro para cada nome."""
+        return bool(names) and set(names) <= {p.name for p in self._parameters()}
+
     def _predict(self, x):
         device = next((p.device for p in self.model.parameters()), "cpu")
         modes = [(m, m.training) for m in self.model.modules()]
         try:
             self.model.eval()
             with torch.no_grad():
-                self.model(torch.as_tensor(x).unsqueeze(0).to(device))
+                if self._runner is not None:
+                    return self._runner(x)
+                args, kwargs = self._arguments(x, device)
+                self.model(*args, **kwargs)
         finally:
             for m, training in modes:
                 m.training = training

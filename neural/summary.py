@@ -87,6 +87,18 @@ class Array:
         return float(((self.raw < lo) | (self.raw > hi)).mean())
 
 
+class Opaque(Array):
+    """Um valor sem números: um texto, por exemplo. Aparece no grafo, sem estatísticas."""
+
+    def __init__(self, shape=()):
+        super().__init__(np.zeros(0, np.float32))
+        self._shape = list(shape)
+
+    @property
+    def shape(self):
+        return self._shape
+
+
 def pack_stats(size, bad, mean, std, lo, hi, zeros, rms):
     out = {"size": size, "bad": bad, "mean": float(mean), "std": float(std), "min": float(lo),
            "max": float(hi), "zeros": float(zeros), "rms": float(rms)}
@@ -195,13 +207,13 @@ def param_maps(p, filters_last=False):
     return encode(sample(sample(p, 1, MAX_SIDE), 2, MAX_SIDE), "filters", total)
 
 
-def thumbnail(first):
+def thumbnail(first, side=16):
     """Miniatura para o cartão da camada no grafo."""
     if first.size == 0:
         return None
     if first.ndim <= 1:
-        return _vector(first.reshape(-1)[:256], block=True)
+        return _vector(first.reshape(-1)[:side * side], block=True)
     if first.ndim == 2:
-        return encode(sample(sample(first, 0, 16), 1, 16)[None], "matrix", 1)
+        return encode(sample(sample(first, 0, side), 1, side)[None], "matrix", 1)
     first = _middle(first, 1, 3)
-    return encode(sample(sample(first[:4], 1, 16), 2, 16), "channels", first.shape[0])
+    return encode(sample(sample(first[:4], 1, side), 2, side), "channels", first.shape[0])

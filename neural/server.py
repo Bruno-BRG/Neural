@@ -16,6 +16,7 @@ FILES = {"/": ("index.html", "text/html"),
          "/font.woff2": ("font.woff2", "font/woff2")}
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 MAX_BODY = 4 * 2**20
+MAX_INPUT = 24 * 2**20    # uma entrada para testar o modelo
 REQUEST_TIMEOUT = 15
 
 
@@ -116,13 +117,17 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(text.encode())
             self.wfile.flush()
 
+    def _accepts_input(self):
+        return urlparse(self.path).path.endswith("/api/infer")
+
     def _body(self):
         """Corpo do pedido em JSON, ou None depois de responder com o erro."""
         if "application/json" not in self.headers.get("Content-Type", ""):
             return self._send(415, {"error": "envie JSON"})
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 <= size <= MAX_BODY:
+            limit = MAX_INPUT if self._accepts_input() else MAX_BODY
+            if not 0 <= size <= limit:
                 return self._send(413, {"error": "pedido grande demais"})
             body = json.loads(self.rfile.read(size) or b"{}")
             if not isinstance(body, dict):

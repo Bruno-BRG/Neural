@@ -12,13 +12,19 @@ RECURRENT = (nn.RNNBase, nn.RNNCellBase)
 FEATURES_LAST = (nn.Linear, nn.MultiheadAttention, nn.EmbeddingBag, nn.Bilinear, *RECURRENT)
 
 
+def dense(t):
+    """Tensor comum, a partir de um esparso, quantizado ou com linhas de tamanhos diferentes."""
+    if t.is_nested:
+        return torch.nested.to_padded_tensor(t, 0.0)
+    if t.is_quantized:
+        return t.dequantize()
+    return t.to_dense() if t.layout != torch.strided else t
+
+
 def to_float(t):
     t = t.detach()
-    if t.is_complex():
-        t = t.abs()
-    if t.layout != torch.strided:
-        t = t.to_dense()
-    return t.float()
+    t = dense(t)
+    return (t.abs() if t.is_complex() else t).float()
 
 
 def to_numpy(t):

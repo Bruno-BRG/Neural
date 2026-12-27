@@ -29,6 +29,11 @@ def watch(model, optimizer=None, **options):
         labels:       nomes das classes. Ativa o painel de previsão. Com dois nomes, a rede pode
                       terminar em um só valor: a chance da segunda classe.
         inputs:       nomes dos neurônios da entrada, por exemplo os eletrodos de um EEG.
+        scale:        para uma rede que responde com um número, por exemplo
+                      {"BIS": [0, 40, 60, 80, 100]}. `labels` são os nomes das faixas.
+        answer:       função que recebe a saída do modelo e devolve o que a tela mostra como resposta:
+                      um texto, um número, uma imagem, um dicionário... Sem ela, a tela mostra a
+                      saída como ela é, de qualquer tipo.
         host, port:   endereço do servidor. Porta 0 escolhe uma porta livre.
         open_browser: abre o navegador ao iniciar.
         connect:      endereço do site Neural. O treino aparece lá, e não neste computador. Use no

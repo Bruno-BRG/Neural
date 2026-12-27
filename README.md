@@ -151,6 +151,38 @@ Na tela, escolha a **classe** ou o número da amostra. Se as amostras são sinai
 - baixar a janela atual, mudar os valores e abrir de novo;
 - mudar o volume, o ruído e a posição no tempo, e desligar canais.
 
+### Qualquer entrada e qualquer saída
+
+O modelo pode receber e devolver qualquer coisa: tensores de qualquer formato e tipo, textos, números, listas,
+dicionários, tuplas ou objetos com tudo isso. Você não precisa configurar nada. A tela mostra a **resposta inteira**.
+
+```python
+w = neural.watch(
+    model,
+    answer=lambda saida: tokenizer.decode(saida.logits[0].argmax(-1)),  # opcional: o que mostrar como resposta
+)
+w.playground(
+    samples=[({"ids": ids, "mask": mask}, "resposta certa")],  # a entrada, sem o lote, e a resposta certa
+    read=lambda conteudo, nome: tokenizer(conteudo),           # opcional: lê o que a pessoa escreve ou abre
+    predict=lambda x: model.generate(**x),                     # opcional: chama o modelo do seu jeito
+)
+```
+
+- Em **Outra entrada**, escreva um texto, números ou JSON, ou abra um arquivo: `.npy`, `.npz`, `.json`, `.csv`,
+  `.txt`, `.wav` ou imagem. O Neural ajusta a entrada à estrutura das amostras. **Copiar** põe a amostra atual no
+  campo, para você mudar os valores.
+- Uma imagem vai para o modelo com valores de 0 a 1. Se o treino usa outra escala, prepare a imagem em `read`.
+- `read` recebe um `str` com nome `None` (texto escrito) ou `bytes` com o nome do arquivo. Com ela, a tela aceita
+  qualquer formato de arquivo, até 16 MB.
+- `answer` pode devolver um texto, um número, um dicionário, um tensor ou uma imagem: `uint8`, `[altura, largura, 3]`.
+- Cada item de `samples` pode ser só a entrada. Uma tupla de dois itens é sempre (entrada, resposta certa).
+
+Uma rede que responde com **um número** pode ter uma escala com faixas:
+
+```python
+w = neural.watch(model, scale={"BIS": [0, 40, 60, 80, 100]}, labels=["Profunda", "Geral", "Leve", "Acordado"])
+```
+
 Você pode testar o modelo durante o treino. O teste ocorre entre dois passos, em modo de inferência e
 sem gradiente. Ele não altera o treino.
 
@@ -262,6 +294,9 @@ servidor**, com os dados na pasta `/data`.
 - Quem tem uma conta pode baixar o pacote `neural`, com o código-fonte dele.
 
 ## Limites
+
+- O modelo deve ser um `torch.nn.Module` ou um `keras.Model`. A entrada e a saída podem ser de qualquer tipo.
+- A tela mostra até 8 partes de uma resposta e resume tensores e textos grandes.
 
 - TensorFlow: a ferramenta precisa do Keras 3 (TensorFlow 2.16 ou mais novo). Ela não aceita Keras
   com JAX, `tf_keras` ou `tf.Module`.

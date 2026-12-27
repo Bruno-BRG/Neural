@@ -321,3 +321,37 @@ def test_fit_shows_the_epoch(start):  # noqa: F811
     assert (p["phase"], p["epoch"], p["epochs"]) == ("test", 2, 2)
     w._set_learning_rate(.005)
     assert w._learning_rate() == pytest.approx(.005)
+
+
+# ================= qualquer entrada e saída =================
+def test_any_input_and_output_in_keras(start):  # noqa: F811
+    class Text(keras.Model):
+        def __init__(self):
+            super().__init__()
+            self.layer = keras.layers.Dense(2)
+
+        def call(self, x):
+            size = tf.cast(tf.strings.length(x["texto"]), tf.float32)[:, None]
+            return {"y": self.layer(size + x["n"]), "texto": x["texto"], "linhas": tf.RaggedTensor.from_tensor(x["n"])}
+
+    model = Text()
+    w = start(model)
+    model({"texto": tf.constant(["oi", "olá"]), "n": tf.ones((2, 1))}, training=False)
+    w.playground(samples=[({"texto": "bom dia", "n": np.float32([1])}, "certo")])
+    w._infer({"index": 0})
+    frame = json.loads(list(w.store.frames.values())[-1][0])
+    parts = {p["name"]: p for p in frame["answer"]}
+    assert parts["y"]["shape"] == [1, 2] and parts["texto"]["text"] == "bom dia"
+    assert frame["info"]["expected"] == "certo"
+    w._infer({"text": '{"texto": "a", "n": [2]}'})
+    assert json.loads(list(w.store.frames.values())[-1][0])["info"]["own"]
+
+
+def test_two_inputs_in_keras(start):  # noqa: F811
+    a, b = keras.Input((3,)), keras.Input((3,))
+    model = keras.Model([a, b], [keras.layers.Add()([a, b]), keras.layers.Dense(1)(a)])
+    w = start(model)
+    w.playground(samples=[((np.ones(3, "float32"), np.ones(3, "float32")), 0)])
+    w._infer({"index": 0})
+    frame = json.loads(list(w.store.frames.values())[-1][0])
+    assert [p["shape"] for p in frame["answer"]] == [[1, 3], [1, 1]] and frame["answer"][0]["values"] == [2, 2, 2]

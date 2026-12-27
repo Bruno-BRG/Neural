@@ -2,6 +2,7 @@
 
 import functools
 import inspect
+import json
 import math
 import time
 import warnings
@@ -74,7 +75,10 @@ class Samples:
         return count(self.x)
 
     def __getitem__(self, i):
-        x = self.x.iloc[i].to_dict() if hasattr(self.x, "columns") else rows(self.x, i)
+        if hasattr(self.x, "columns"):  # um valor vazio aparece como null
+            x = {k: None if isinstance(v, float) and v != v else v for k, v in self.x.iloc[i].to_dict().items()}
+        else:
+            x = rows(self.x, i)
         x = dense(x).reshape(-1) if hasattr(x, "toarray") else x
         if self.y is None or self.y.ndim > 1:
             return x, None if self.y is None else self.y[i]
@@ -196,6 +200,9 @@ class ClassicWatcher(Watcher):
         total = next((getattr(m, k, None) for k in ("n_estimators", "iterations") if getattr(m, k, None)), None)
         test = self._test if self._test is not None and self._test[1] is not None else None
 
+        def names():
+            return {**SETS, **self._sets(kwargs.get("eval_set"), x)}
+
         def tick(i, values):
             self._live = i
             self._advance(phase="train", batch=i, batches=total, unit="Rodada")
@@ -218,7 +225,7 @@ class ClassicWatcher(Watcher):
 
             class Follow(xgboost.callback.TrainingCallback):
                 def after_iteration(self, model, epoch, evals_log):
-                    tick(epoch + 1, flat(evals_log))
+                    tick(epoch + 1, flat(evals_log, names()))
                     return False
             old = m.callbacks
             m.callbacks = [*(old or []), Follow()]
@@ -226,7 +233,7 @@ class ClassicWatcher(Watcher):
             return lambda: setattr(m, "callbacks", old)
         elif root == "lightgbm" and hasattr(m, "fit"):
             def follow(env):
-                tick(env.iteration + 1, {f"{b} {SETS.get(a, a)}": v for a, b, v, *_ in env.evaluation_result_list or []})
+                tick(env.iteration + 1, {f"{b} {names().get(a, a)}": v for a, b, v, *_ in env.evaluation_result_list or []})
             kwargs["callbacks"] = [*(kwargs.get("callbacks") or []), follow]
             self._add_eval(kwargs, m, x, y, test)
         elif root == "catboost" and hasattr(m, "fit"):
@@ -237,6 +244,20 @@ class ClassicWatcher(Watcher):
             if str(getattr(m, "get_param", lambda _: "")("task_type")).upper() != "GPU":
                 kwargs["callbacks"] = [*(kwargs.get("callbacks") or []), Follow()]
         return None
+
+    def _sets(self, given, x):
+        """O nome de cada conjunto da curva: treino, teste ou validação."""
+        if not isinstance(given, (list, tuple)) or not all(isinstance(p, (list, tuple)) and p for p in given):
+            return {}
+        test = self._test[0] if self._test is not None else None
+        out, extra = {}, 0
+        for i, (data, *_) in enumerate(given):
+            name = "treino" if data is x else "teste" if data is test else "validação"
+            if name == "validação":
+                extra += 1
+                name += f" {extra}" if extra > 1 else ""
+            out |= {f"validation_{i}": name, f"valid_{i}": name}
+        return out
 
     def _add_eval(self, kwargs, m, x, y, test):
         """A loss do treino e do teste em cada rodada. Não muda o modelo."""
@@ -443,15 +464,37 @@ class ClassicWatcher(Watcher):
         # Uma tabela tem um pixel em cada coluna.
         return x.reshape(-1) if x.ndim > 1 and np.ndim(like) == 2 else x
 
+    def _own_input(self, payload):
+        """Uma linha de tabela pode ter valores vazios: `null` no texto."""
+        like, given = self._template, None
+        if isinstance(like, dict) and isinstance(payload.get("text"), str):
+            try:
+                given = json.loads(payload["text"])
+            except ValueError:
+                pass
+        if self._reader is not None or not isinstance(given, dict):
+            return super()._own_input(payload)
+        empty = [k for k in like if str(k) in given and given[str(k)] is None]
+        full = {**given, **{str(k): like[k] for k in empty}}
+        text = json.dumps(full, ensure_ascii=False, default=lambda v: v.item())
+        return {**super()._own_input({**payload, "text": text}), **dict.fromkeys(empty)}
+
     def _predict(self, x):
         if self._runner is not None:
             return self._runner(x)
         like = (self._test or self._seen or (None,))[0]
         if isinstance(x, dict):
             import pandas
+            for k, t in getattr(like, "dtypes", {}).items():
+                known = getattr(t, "categories", None)
+                if known is not None and x.get(k) is not None and x[k] not in known:
+                    raise ValueError(f"{k}: use uma destas opções: {', '.join(map(str, known[:40]))}.")
             x = pandas.DataFrame([x])
             if hasattr(like, "dtypes"):
-                x = x.astype({k: t for k, t in like.dtypes.items() if k in x and str(t) != str(x[k].dtype)})
+                x = x.astype({k: t for k, t in like.dtypes.items() if k in x and str(t) != str(x[k].dtype)
+                              and not (getattr(t, "kind", "") in "iub" and x[k].isna().any())})
+                x = x.astype({k: float for k in x if x[k].dtype == object and x[k].isna().any()
+                              and getattr(like.dtypes.get(k), "kind", "O") in "iub"})
         elif isinstance(x, (str, bytes)):
             x = [x]
         else:
@@ -486,7 +529,7 @@ class ClassicColumn(Column):
                 "count": self.count, "whole": self.whole}
 
 
-def flat(log):
+def flat(log, names=SETS):
     """{"loss de teste": valor} a partir de {conjunto: {medida: [valores]}}."""
-    return {f"{metric} {SETS.get(where, where)}": values[-1] if not isinstance(values[-1], tuple) else values[-1][0]
+    return {f"{metric} {names.get(where, where)}": values[-1] if not isinstance(values[-1], tuple) else values[-1][0]
             for where, metrics in log.items() for metric, values in metrics.items() if len(values)}

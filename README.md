@@ -82,7 +82,8 @@ inferência. A tela mostra as partes de verdade do modelo:
 | Floresta, boosting, votação, stacking | cada árvore ou modelo que participa |
 | Naive Bayes, processo gaussiano, MLP | as evidências, os exemplos parecidos, as camadas |
 | KMeans, mistura gaussiana, DBSCAN | os centros e os grupos |
-| XGBoost, LightGBM, CatBoost | a contribuição das entradas e cada rodada do treino |
+| XGBoost | cada árvore, a soma delas e cada rodada do treino. Aceita categorias e valores vazios |
+| LightGBM, CatBoost | a contribuição das entradas e cada rodada do treino |
 | statsmodels, `Pipeline`, `GridSearchCV`, texto | as etapas, os coeficientes, as palavras |
 | Outro objeto com `fit` ou `predict`, ou uma função | o efeito medido de cada entrada |
 

@@ -129,7 +129,7 @@ export function createMap(box) {
       ...(data.near ? [chip("", "vizinho que vota", "line")] : []), ...(data.sample ? [chip("", "amostra atual", "star")] : []));
     if (m?.heat) { const v = range(m), i = h("i"); i.style.background = `linear-gradient(90deg, ${[.12, .4, .7, 1].map(seqColor)})`; keys.prepend(h("span", { className: "map-scale" }, num(v[0]), i, num(v[1]))); }
     cut.textContent = !m && !data.curve ? "Este modelo não tem um mapa: a entrada não é uma tabela de números."
-      : m?.cut != null ? `O modelo tem mais de duas entradas. O mapa é um corte pelos dois eixos principais, que mostram ${percent(m.cut)} da variação dos dados. Um ponto pode parecer do lado errado.` : "";
+      : m?.cut != null ? `O modelo tem mais de duas entradas. O mapa é um corte pelos dois eixos principais, que mostram ${percent(m.cut)} da variação dos dados. Um ponto pode parecer do lado errado.${m.fixed ? " As categorias ficam no valor mais comum." : ""}` : "";
     canvas.setAttribute("aria-label", `${title.textContent}. ${(names ?? []).join(", ")}`);
     canvas.parentElement.hidden = sizer.hidden = !m && !data.curve;
   }
@@ -148,7 +148,7 @@ export function createMap(box) {
       d.table ? confusion(d) : d.pairs ? pairs(d) : null].filter(Boolean) : []));
     why.replaceChildren(...(w?.list.length ? [h("h3", { textContent: w.target ? `Por que ${w.target}?` : "Por que esta resposta?" }),
       h("p", { className: "muted", textContent: `Quanto a resposta muda se a entrada fica ${w.base}. Azul aumenta, vermelho diminui.` }),
-      ...bars(w.list.map(([name, value, v]) => ({ name: value == null ? name : `${name} = ${num(value)}`, v })), true)] : []));
+      ...bars(w.list.map(([name, value, v]) => ({ name: value == null ? name : `${name} = ${typeof value === "string" ? value : num(value)}`, v })), true)] : []));
     weight.replaceChildren(...(data.importance?.length ? [h("h3", { textContent: "Importância das entradas" }),
       h("p", { className: "muted", textContent: "Quanto a resposta muda, em média, quando a entrada é embaralhada." }),
       ...bars(data.importance.map(([name, v]) => ({ name, v })))] : []));

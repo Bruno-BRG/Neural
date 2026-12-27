@@ -22,6 +22,7 @@ from sklearn.svm import SVC, SVR
 from sklearn.tree import DecisionTreeClassifier
 
 import neural
+from neural.classic_layers import Reader
 
 from tests.helpers import last, start, web_of  # noqa: F401
 
@@ -177,3 +178,69 @@ def test_boosting_libraries_show_each_round(start, name):
     model.fit(X, Y)
     assert w.store.step == 8
     json.dumps(panel(w))
+
+
+def people():
+    pd = pytest.importorskip("pandas")
+    rng = np.random.default_rng(0)
+    job = rng.choice(["médico", "ator", "piloto"], 400)
+    age = rng.integers(18, 80, 400).astype(float)
+    y = ((age > 40) & (job != "ator")).astype(int)
+    age[::9] = np.nan
+    x = pd.DataFrame({"idade": age, "emprego": pd.Categorical(job), "horas": rng.integers(10, 60, 400)})
+    x.loc[::7, "emprego"] = np.nan
+    return x, y
+
+
+def test_xgboost_with_categories_and_empty_values(start):
+    xgboost = pytest.importorskip("xgboost")
+    x, y = people()
+    model = xgboost.XGBClassifier(n_estimators=100, max_depth=3, learning_rate=.3, enable_categorical=True,
+                                  early_stopping_rounds=5, eval_metric="logloss")
+    w = start(model, data=(x[300:], y[300:]))
+    model.fit(x[:200], y[:200], eval_set=[(x[:200], y[:200]), (x[200:300], y[200:300])], verbose=False)
+    names = {m[2] for m in w.store.metrics}
+    assert "logloss validação" in names and "logloss teste" not in names
+
+    # as árvores somam a resposta, só com as rodadas que a previsão usa
+    layers = {a.id: a for a in Reader(model, x[:20], None, None).layers}
+    trees, total = layers["modelo.arvores"], layers["modelo.decisao"]
+    assert trees.total == model.best_iteration + 1 < model.get_booster().num_boosted_rounds()
+    margin = model.predict(x[:1], output_margin=True)[0]
+    assert total.out[0, 0] == pytest.approx(margin, abs=1e-4)
+    bare = [model.predict(x[:20], output_margin=True, iteration_range=(0, k)) for k in (1, 2)]
+    assert trees.out[:, 1] == pytest.approx(bare[1] - bare[0], abs=1e-4)
+
+    w._infer({"index": 5})  # a linha 305 tem um valor de cada tipo
+    p = panel(w)
+    assert {"map", "importance", "score"} <= set(p) and p["map"]["fixed"]
+    assert p["importance"][0][0] in ("idade", "emprego")
+    why = {name: value for name, value, _ in p["why"]["list"]}
+    assert isinstance(why.get("emprego", ""), str)
+    for i in range(12):  # inclui linhas com valores vazios
+        w._infer({"index": i})
+        json.dumps(last(w), allow_nan=False)
+    w._infer({"text": json.dumps({"idade": None, "emprego": "ator", "horas": 30})})
+    assert last(w)[0]["prediction"][0][0] == "0"
+    empty = next(i for i in range(12) if x["emprego"].isna().iloc[300 + i])
+    text = w._infer({"index": empty, "export": "text"})["text"]
+    assert json.loads(text)["emprego"] is None
+    w._infer({"text": text})
+    w._infer({"text": json.dumps({"idade": 50, "emprego": None, "horas": None})})  # um inteiro vazio
+    with pytest.raises(ValueError, match="emprego: use uma destas opções"):
+        w._infer({"text": json.dumps({"idade": 50, "emprego": "medico", "horas": 30})})
+
+
+def test_xgboost_trees_with_many_classes(start):
+    xgboost = pytest.importorskip("xgboost")
+    x = X.copy()
+    x[::5, 0] = np.nan
+    y = np.arange(len(x)) % 3
+    model = xgboost.XGBClassifier(n_estimators=6, max_depth=2)
+    w = start(model, data=(x, y))
+    model.fit(x, y)
+    trees = {a.id: a for a in Reader(model, x, None, None).layers}["modelo.arvores"]
+    assert trees.out.shape[1] == 6
+    assert "map" in panel(w)
+    regression = xgboost.XGBRegressor(n_estimators=6).fit(x, y * 1.5)
+    assert "modelo.arvores" in {a.id for a in Reader(regression, x, None, None).layers}

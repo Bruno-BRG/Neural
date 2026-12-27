@@ -41,10 +41,17 @@ def describe(params):
             (other, values), = p.when.items()
             if other not in params:
                 raise ValueError(f"{name}: `when` usa um parâmetro que não existe: {other}.")
-            knob["when"] = [other, list(values)]
+            chosen = isinstance(params[other], Param) and params[other].choices
+            knob["when"] = [other, [str(v) for v in values] if chosen else list(values)]
         knob["default"] = convert(knob, p.value)
         out.append(knob)
     return out
+
+
+def choices(params):
+    """{nome: {texto da opção: valor original}}, para `choices=[32, 64]` voltar como número."""
+    return {name: {str(c): c for c in p.choices} for name, p in params.items()
+            if isinstance(p, Param) and p.choices}
 
 
 def convert(knob, value):
@@ -131,7 +138,8 @@ def load_progress(p):
         return None
     return {"phase": str(p.get("phase"))[:20], **{
         k: None if p.get(k) is None else int(p[k])
-        for k in ("epoch", "epochs", "batch", "batches", "eta")}}
+        for k in ("epoch", "epochs", "batch", "batches", "eta")},
+        **({"unit": str(p["unit"])[:20]} if p.get("unit") else {})}
 
 
 def load_rounds(rounds):

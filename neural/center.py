@@ -14,12 +14,13 @@ from .watcher import Stopped, open_server
 class Params:
     """Valores atuais dos parâmetros: `p.lr` já traz uma mudança feita na tela."""
 
-    def __init__(self, store):
+    def __init__(self, store, options=None):
         object.__setattr__(self, "_store", store)
+        object.__setattr__(self, "_options", options or {})
 
     def __getattr__(self, name):
         try:
-            return self._store.params[name]
+            return self[name]
         except KeyError:
             raise AttributeError(f"Parâmetro desconhecido: {name}") from None
 
@@ -27,7 +28,8 @@ class Params:
         raise AttributeError("Os parâmetros mudam pela tela.")
 
     def __getitem__(self, name):
-        return self._store.params[name]
+        value = self._store.params[name]
+        return self._options.get(name, {}).get(value, value)  # a tela só conhece o texto da opção
 
     def __repr__(self):
         return ", ".join(f"{k}={v}" for k, v in self._store.params.items())
@@ -40,6 +42,7 @@ class Studio:
         self.train = train
         self.store = store = Store(title or "Neural", max_frames, max_bytes)
         store.knobs = knobs.describe(params)
+        self.choices = knobs.choices(params)
         store.params = {k["name"]: k["default"] for k in store.knobs}
         store.goal, store.round = goal, 0
         store.progress = {"phase": "ready"}
@@ -117,7 +120,7 @@ class Studio:
         print(f"Treino {store.round}: {Params(store)}", flush=True)
         start, state, error = time.monotonic(), "finished", None
         try:
-            self.train(Params(store), self._watch)
+            self.train(Params(store, self.choices), self._watch)
         except Stopped:
             state = "stopped"
         except KeyboardInterrupt:

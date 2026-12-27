@@ -200,3 +200,31 @@ def test_old_package_metrics_without_a_round(site):  # noqa: F811
     store.ingest({"status": {"state": "running", "step": 3}, "metrics": [[1, "loss", .5]]})
     assert store.metrics[-1][1:] == (1, "loss", .5, 1) and store.knobs is None
     assert ana("/api/runs")[1]["runs"][0]["last"] == .5
+
+
+def test_choices_from_the_site_keep_their_type(site):
+    seen = []
+
+    def run(p, watch):
+        seen.append((p.tamanho, p["taxa"], p.nome))
+        nn.Embedding(3, p.tamanho)
+
+    ana = Browser(site.url).sign_up(site.invite)
+    params = {"tamanho": neural.param(64, choices=[32, 64]), "taxa": neural.param(.5, choices=[.5, None]),
+              "nome": neural.param("a", choices=["a", "b"]),
+              "extra": neural.param(1, when={"tamanho": [32]})}
+    s = Studio(run, params, open_browser=False, connect=site.url, key=ana.key)
+    t = threading.Thread(target=s.run, daemon=True)
+    t.start()
+    path = "/r/" + s.url.split("/")[-2]
+    try:
+        for order in ({}, {"tamanho": "32", "taxa": "None", "nome": "b"}):
+            n = len(seen)
+            until(lambda: ana(path + "/api/control", {"start": order})[0] == 200)
+            until(lambda: len(seen) > n)
+            until(lambda: s.store.state == "finished")
+        assert seen == [(64, .5, "a"), (32, None, "b")]
+        assert s.store.knobs[-1]["when"] == ["tamanho", ["32"]]
+    finally:
+        s.server.stop()
+        t.join(10)

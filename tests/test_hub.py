@@ -328,7 +328,7 @@ def test_package_and_notebook(site):
     assert "neural/remote.py" in names and "neural/static/web.js" in names and "neural/classic.py" in names
     assert "neural/static/map.js" in names
     assert "neural/hub.py" not in names
-    for name in ("controle", "eegnet", "brainsniffer", "classicos"):
-        book = json.loads(ana(f"/{name}_colab.ipynb", raw=True)[1])
+    for path in hub_module.NOTEBOOKS:
+        book = json.loads(ana(path, raw=True)[1])
         text = "".join("".join(c["source"]) for c in book["cells"])
         assert f'SITE = "{site.url}"' in text and "SEU-SITE" not in text and WHEEL in text

@@ -94,7 +94,7 @@ da resposta atual.
 - `w.learn(X, y, parts=10)` treina com cada vez mais exemplos. A curva mostra se mais dados ajudam.
 - `w.show(X)` mostra um modelo que já está treinado.
 - `neural.studio` funciona do mesmo modo. O notebook `classicos_colab.ipynb`, no painel do site,
-  compara oito tipos de modelo.
+  compara oito tipos de modelo. Há também notebooks de random forest, SVM, regressão e Transformer.
 
 ### Google Colab, pelo site
 

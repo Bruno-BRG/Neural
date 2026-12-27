@@ -1,4 +1,5 @@
 import { bytes, h, histogram, int, lineChart, mapsView, ms, num, onTheme, paint, s, toggleTheme } from "./charts.js";
+import { createLayout } from "./layout.js";
 import { createMap } from "./map.js";
 import { createWeb } from "./web.js";
 
@@ -927,7 +928,13 @@ addEventListener("keydown", (e) => {
   else if (e.key === "ArrowRight" && st.frame) move(1);
   else if (e.key === "Escape") web.release();
 });
-addEventListener("resize", () => { later("metrics", renderMetrics); });
+// Os gráficos seguem a largura do painel, que muda com a janela e com as divisórias.
+function onWidth(el, fn) {
+  let last = 0;
+  new ResizeObserver(() => { const w = el.clientWidth; if (w && w !== last) { last = w; fn(); } }).observe(el);
+}
+onWidth($("metric-charts"), () => later("metrics", renderMetrics));
+onWidth($("detail"), () => later("detail-size", () => { if (st.view === "layers" && st.detail?.data && st.frame) renderDetail(st.frame); }));
 
 function setView(view) {
   smooth(() => {
@@ -942,5 +949,6 @@ function setView(view) {
 }
 for (const b of document.querySelectorAll("[data-view]")) b.onclick = () => setView(b.dataset.view);
 
+createLayout();
 setFlow(!reduced.matches);
 fillCompare(); renderEmpty();

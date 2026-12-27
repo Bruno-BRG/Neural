@@ -1,4 +1,5 @@
 // Aba "Mapa" dos modelos clássicos: regiões de decisão, acertos, importância e o porquê da resposta.
+import { divider } from "./layout.js";
 import { h, hideTip, int, num, s, seqColor, showTip } from "./charts.js";
 
 // Cores das classes, em ordem fixa, uma lista para cada tema. A nona classe em diante fica cinza.
@@ -19,7 +20,8 @@ const range = (m) => {
 
 export function createMap(box) {
   const canvas = h("canvas", { role: "img" }), keys = h("div", { className: "map-keys" }), title = h("h2"), cut = h("p", { className: "muted" });
-  const plot = h("div", { className: "map-plot" }, h("div", { className: "panel-head" }, title), h("div", { className: "map-stage" }, canvas), keys, cut);
+  const sizer = divider("map");
+  const plot = h("div", { className: "map-plot" }, h("div", { className: "panel-head" }, title), h("div", { className: "map-stage" }, canvas), sizer, keys, cut);
   const score = h("div"), why = h("div"), weight = h("div"), side = h("div", { className: "map-side" }, score, why, weight);
   box.replaceChildren(plot, side);
   let data = null, dots = [], on = false;
@@ -129,7 +131,7 @@ export function createMap(box) {
     cut.textContent = !m && !data.curve ? "Este modelo não tem um mapa: a entrada não é uma tabela de números."
       : m?.cut != null ? `O modelo tem mais de duas entradas. O mapa é um corte pelos dois eixos principais, que mostram ${percent(m.cut)} da variação dos dados. Um ponto pode parecer do lado errado.` : "";
     canvas.setAttribute("aria-label", `${title.textContent}. ${(names ?? []).join(", ")}`);
-    canvas.parentElement.hidden = !m && !data.curve;
+    canvas.parentElement.hidden = sizer.hidden = !m && !data.curve;
   }
   function bars(list, signed) {
     const top = Math.max(...list.map((r) => Math.abs(r.v))) || 1;

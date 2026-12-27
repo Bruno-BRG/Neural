@@ -307,3 +307,19 @@ def test_eegnet_shows_electrodes_and_waves(start):  # noqa: F811
     assert (rows["n"], rows["w"]) == (16, 240) and cols["input"]["images"]
     assert cols["temporal"]["images"] and cols["espacial"]["wave"]["w"] == 60
     assert all("w" in link for link in links.values())  # toda ligação tem um peso real
+
+
+def test_every_script_of_the_page_is_served():
+    import re
+
+    from neural.server import FILES, STATIC
+
+    page = (STATIC / "index.html").read_text()
+    todo, seen = re.findall(r'<script type="module" src="([^"]+)"', page), set()
+    while todo:
+        name = todo.pop()
+        assert FILES["/" + name][0] == name
+        if name not in seen:
+            seen.add(name)
+            todo += re.findall(r'from "\./([^"]+)"', (STATIC / name).read_text())
+    assert "layout.js" in seen

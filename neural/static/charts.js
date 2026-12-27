@@ -77,6 +77,12 @@ export function divColor(v) {
   return `rgb(${luts.div[i]},${luts.div[i + 1]},${luts.div[i + 2]})`;
 }
 
+// Cor de um valor entre 0 e 1, do fraco ao forte.
+export function seqColor(v) {
+  const i = Math.round(Math.max(0, Math.min(1, v)) * 255) * 3;
+  return `rgb(${luts.seq[i]},${luts.seq[i + 1]},${luts.seq[i + 2]})`;
+}
+
 const cache = new WeakMap();
 function pixels(m) {
   if (!cache.has(m)) cache.set(m, Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0)));

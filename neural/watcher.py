@@ -1,6 +1,7 @@
 """Parte comum a todos os frameworks: quadros, passos, controles, alertas e testes."""
 
 import base64
+import inspect
 import math
 import random
 import time
@@ -99,6 +100,7 @@ class Watcher:
     """Cada framework implementa os métodos marcados com NotImplementedError."""
 
     note = None  # aviso mostrado na interface
+    classic = False  # um modelo sem camadas de verdade: a tela tem outras etapas e o mapa
 
     def __init__(self, model, optimizer=None, *, title=None, labels=None, inputs=None, scale=None,
                  answer=None, host="127.0.0.1", port=8765, open_browser=True, max_fps=8,
@@ -292,7 +294,7 @@ class Watcher:
                      `scale`, no lugar da classe vai o valor correto.
         window:      função aplicada à janela da pessoa, [canais, tempo] em NumPy, antes do modelo.
                      Use para filtrar e ajustar a escala como no treino.
-        read:        função (conteúdo, nome) que transforma o que a pessoa envia em uma entrada, sem
+        read:        função (conteúdo, nome), ou só (conteúdo), que transforma o que a pessoa envia em uma entrada, sem
                      o lote. O conteúdo é str, com nome None, se ela escreveu; é bytes se ela abriu
                      um arquivo. Aceita qualquer formato.
         predict:     função que recebe uma amostra e chama o modelo. Use se ele não recebe um lote,
@@ -402,7 +404,9 @@ class Watcher:
         rec.t_forward = time.perf_counter()
         rec.phases["forward"] = (rec.t_forward - rec.t_start - rec.overhead) * 1e3
         if array is None:  # a resposta não tem números: um texto, por exemplo
-            array, sources = summary.Opaque(), list(rec.nodes)[-1:]
+            array, sources = summary.Opaque(), []
+        # Sem origem conhecida (o cálculo passou pelo NumPy, por exemplo), liga à última etapa.
+        sources = sources or list(rec.nodes)[-1:]
         self._node(rec, "output", "Saída", "output", sources, array)
         rec.output = self._prediction(array, rec.web)
         if rec.mode == "infer":
@@ -622,6 +626,8 @@ class Watcher:
                  "round": self.store.round, "epoch": (self.store.progress or {}).get("epoch"), "time": time.time(),
                  "phases": rec.phases, "lr": self._learning_rate(),
                  "prediction": rec.output, "members": rec.members, "answer": rec.answer, "nodes": rec.data}
+        if self.classic:
+            frame["classic"] = True
         self._last_seq = self.store.add_frame(frame, rec.details)
 
     # ================= controle e testes =================
@@ -746,6 +752,10 @@ class Watcher:
         else:
             name, content = None, str(payload["text"])
         if self._reader is not None:
+            try:  # `read=ler` com um só argumento também serve
+                inspect.signature(self._reader).bind(content, name)
+            except (TypeError, ValueError):
+                return self._reader(content)
             return self._reader(content, name)
         if name is not None:
             text = isinstance(self._template, str) and name.lower().endswith((".txt", ".md", ".csv", ".json"))

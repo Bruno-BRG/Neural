@@ -68,29 +68,76 @@ class TorchArray(summary.Array):
 class TorchWatcher(Watcher):
     # ================= hooks =================
     def _install(self):
-        self._names = {m: n for n, m in self.model.named_modules()}
-        self._param_names = {id(p): n for n, p in self.model.named_parameters()}
-        self._mode, self._before, self._handles = None, None, []
+        """Só o modelo inteiro fica com hooks o tempo todo. As camadas recebem os seus em cada captura:
+        os outros passos ficam rápidos, e um modelo de `torch.compile` continua compilado."""
+        self._root = getattr(self.model, "_orig_mod", self.model)
+        self._mode, self._before, self._handles, self._inner = None, None, [], []
+        self._stance = self._compiled = None
+        self._scan()
         add = self._handles.append
-        add(self.model.register_forward_pre_hook(self._root_pre, with_kwargs=True))
-        for name, module in self.model.named_modules():
-            if "parametrizations" in name.split("."):
-                continue
-            if self._is_leaf(module):
-                add(module.register_forward_pre_hook(self._leaf_pre, with_kwargs=True))
-                add(module.register_forward_hook(self._leaf_post, with_kwargs=True))
-            elif module is not self.model:
-                add(module.register_forward_pre_hook(self._scope_pre))
-                add(module.register_forward_hook(self._scope_post))
-        add(self.model.register_forward_hook(self._root_post, always_call=True))
+        if getattr(self.model, "_compiled_call_impl", None) is not None:  # model.compile()
+            self._compiled = self.model._compiled_call_impl
+            self.model._compiled_call_impl = self._call_compiled
+        else:
+            add(self.model.register_forward_pre_hook(self._hook_pre, with_kwargs=True))
+            if self._is_leaf(self.model):  # o modelo é uma só camada
+                self._hook(self.model, add)
+            add(self.model.register_forward_hook(self._hook_post, always_call=True))
         if self.optimizer is not None:
             add(self.optimizer.register_step_pre_hook(self._step_pre))
             add(self.optimizer.register_step_post_hook(self._step_post))
 
     def _uninstall(self):
+        self._stop_pass()
         for h in self._handles:
             h.remove()
         self._handles.clear()
+        if self._compiled is not None:
+            self.model._compiled_call_impl, self._compiled = self._compiled, None
+
+    def _call_compiled(self, *args, **kwargs):
+        self._root_pre(self.model, args, kwargs)
+        output = None
+        try:
+            output = self._compiled(*args, **kwargs)
+            return output
+        finally:
+            self._root_post(self.model, args, output)
+
+    def _scan(self):
+        """Nomes das camadas e dos pesos. O modelo pode mudar durante o treino."""
+        def clean(name):
+            return ".".join(p for p in name.split(".") if p != "_orig_mod")
+        self._names = {m: clean(n) for n, m in self._root.named_modules()}
+        self._weights = {clean(n): p for n, p in self._root.named_parameters()}
+        self._param_names = {id(p): n for n, p in self._weights.items()}
+
+    def _hook(self, module, add):
+        if self._is_leaf(module):
+            add(module.register_forward_pre_hook(self._leaf_pre, with_kwargs=True))
+            add(module.register_forward_hook(self._leaf_post, with_kwargs=True))
+        elif module is not self._root:
+            add(module.register_forward_pre_hook(self._scope_pre))
+            add(module.register_forward_hook(self._scope_post))
+
+    def _start_pass(self):
+        self._scan()
+        if self._root is not self.model or self._compiled is not None or any(
+                "_orig_mod" in m._modules or getattr(m, "_compiled_call_impl", None) for m in self._names):
+            if hasattr(torch.compiler, "set_stance"):  # PyTorch 2.6 ou mais novo
+                self._stance = torch.compiler.set_stance("force_eager")  # só este passo, sem compilar
+                self._stance.__enter__()
+        for module, name in self._names.items():
+            if module is not self.model and "parametrizations" not in name.split("."):
+                self._hook(module, self._inner.append)
+
+    def _stop_pass(self):
+        for h in self._inner:
+            h.remove()
+        self._inner.clear()
+        if self._stance is not None:
+            self._stance.__exit__(None, None, None)
+            self._stance = None
 
     def _is_leaf(self, module):
         # weight_norm e similares guardam os cálculos em um submódulo "parametrizations".
@@ -100,12 +147,21 @@ class TorchWatcher(Watcher):
         if type(module).__module__.startswith("torch.") or type(module).__name__ == "Conv1D":
             return True
         # Camada própria com matriz de pesos: mostra as operações de dentro dela.
-        return module is not self.model and all(
+        return module is not self._root and all(
             p.dim() < 2 for p in module.parameters(recurse=False))
 
     def _sync(self):
         if torch.cuda.is_available() and torch.cuda.is_initialized():
             torch.cuda.synchronize()
+
+    # O programa pode chamar torch.compile(model) depois do watch. Os hooks não entram na compilação.
+    def _hook_pre(self, module, args, kwargs):
+        if not torch.compiler.is_compiling():
+            self._root_pre(module, args, kwargs)
+
+    def _hook_post(self, module, args, output):
+        if not torch.compiler.is_compiling():
+            self._root_post(module, args, output)
 
     def _root_pre(self, module, args, kwargs):
         self._depth += 1
@@ -120,6 +176,7 @@ class TorchWatcher(Watcher):
             self.store.set(state="running")
         if not self._should_capture(mode):
             return
+        self._start_pass()
         given = list(tensors((args, kwargs)))
         if self._origin == "model":  # para montar os testes do mesmo modo
             self._call = (len(args), list(kwargs), given[0].dim() if given else None)
@@ -134,6 +191,7 @@ class TorchWatcher(Watcher):
             return
         rec, self._pass = self._pass, None
         if rec is not None:
+            self._stop_pass()
             self._mode.__exit__(None, None, None)
             self._mode = None
             out = next(tensors(output), None)
@@ -162,7 +220,10 @@ class TorchWatcher(Watcher):
         self._leaf += 1
         if self._leaf > 1:
             return
-        rec.inputs = rec.tags.sources(tensors((args, kwargs)))
+        given = list(tensors((args, kwargs)))
+        rec.inputs = rec.tags.sources(given)
+        if not rec.inputs and any(torch._C._functorch.is_functorch_wrapped_tensor(t) for t in given):
+            rec.inputs = list(rec.nodes)[-1:]  # o vmap troca o tensor por outro
         self._sync()
         rec.t_leaf = time.perf_counter()
 
@@ -182,7 +243,7 @@ class TorchWatcher(Watcher):
         nid = rec.unique(prefix or kind)
         self._busy = True
         try:
-            params = [f"{prefix}.{n}" if prefix else n for n, _ in module.named_parameters()]
+            params = [self._param_names[id(p)] for p in module.parameters() if id(p) in self._param_names]
             self._add(rec, nid, kind, "module", rec.inputs, out, args, kwargs, module,
                       ms=(now - rec.t_leaf) * 1e3, params=params, info=module.extra_repr())
             if (isinstance(module, nn.MultiheadAttention) and len(output) > 1
@@ -223,7 +284,8 @@ class TorchWatcher(Watcher):
         array = TorchArray(t[None] if unbatched else t, torch_weights.batch_axis(t, module))
         self._node(rec, nid, kind_name, kind, inputs, array, **node, web=lambda: {
             "weights": torch_weights.read(kind_name, module, args, kwargs, t, self._param_names),
-            "role": torch_weights.role(module)})
+            "role": "matrix" if module is None and node.get("params") and kind_name in torch_weights.MIXERS
+                    else torch_weights.role(module)})
         if rec.mode == "train" and t.requires_grad:
             t.register_hook(lambda g: self._record_grad(
                 rec, nid, lambda: TorchArray(g, array.batch_axis)))
@@ -231,7 +293,7 @@ class TorchWatcher(Watcher):
     # ================= pesos =================
     def _step_pre(self, optimizer, args, kwargs):
         def save():
-            self._before = {n: p.detach().clone() for n, p in self.model.named_parameters()
+            self._before = {n: p.detach().clone() for n, p in self._weights.items()
                             if p.requires_grad and p.grad is not None}
         if self._pending is not None:
             self._before_optimizer(self._pending, save)
@@ -239,23 +301,24 @@ class TorchWatcher(Watcher):
     def _step_post(self, optimizer, args, kwargs):
         if self._pending is not None:
             self._after_optimizer(self._pending)
+        if not self._forwarded and self._last_seq is None and self.store.step == 3 \
+                and "torch._dynamo" in sys.modules:
+            self.store.set(note="O modelo foi compilado depois do neural.watch, e a tela não vê as camadas. "
+                                "Use neural.watch(torch.compile(model), ...).")
         try:
             self._finish_step()
         finally:
             self._before = None
 
-    def _named(self):
-        return dict(self.model.named_parameters())
-
     def _params(self):
-        return {n: (tuple(p.shape), p.requires_grad) for n, p in self._named().items()}
+        return {n: (tuple(p.shape), p.requires_grad) for n, p in self._weights.items()}
 
     def _param(self, name):
-        return to_numpy(self.model.get_parameter(name))
+        return to_numpy(self._weights[name])
 
     @torch.no_grad()
     def _update(self, name):
-        p = self.model.get_parameter(name)
+        p = self._weights[name]
         before = (self._before or {}).get(name)
         weight = to_float(p if before is None else before)
         grad = None if p.grad is None else to_float(p.grad)
@@ -360,7 +423,10 @@ class TorchWatcher(Watcher):
         device = next((p.device for p in self.model.parameters()), "cpu")
         modes = [(m, m.training) for m in self.model.modules()]
         try:
-            self.model.eval()
+            try:
+                self.model.eval()
+            except NotImplementedError:  # um modelo de torch.export
+                pass
             with torch.no_grad():
                 if self._runner is not None:
                     return self._runner(x)

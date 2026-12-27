@@ -25,6 +25,7 @@
   </div>
   <div class="segmented" role="group" aria-label="Tipo de visão">
     <button type="button" data-view="web" aria-pressed="true">Neurônios</button>
+    <button type="button" data-view="map" aria-pressed="false" hidden>Mapa</button>
     <button type="button" data-view="layers" aria-pressed="false">Camada</button>
   </div>
   <dl class="facts" id="facts"></dl>
@@ -71,6 +72,7 @@
         <p class="muted" id="web-note"></p>
       </div>
     </section>
+    <section class="panel map-panel" id="map" aria-label="Mapa do modelo" hidden></section>
     <section class="panel detail" id="detail" aria-label="Detalhes da camada" hidden></section>
   </div>
   <aside>

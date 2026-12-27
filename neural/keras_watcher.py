@@ -482,6 +482,8 @@ class KerasWatcher(Watcher):
     def _on_op(self, op_type, inputs, attrs, outputs, op_name=None, graph=None):
         """Operação solta, fora de qualquer camada."""
         rec = self._pass
+        if isinstance(op_type, bytes):  # o TensorFlow às vezes dá o nome em bytes
+            op_type = op_type.decode()
         if rec is None or self._busy or self._leaf or graph is not None or op_type in IGNORED:
             return
         now = time.perf_counter()

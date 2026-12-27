@@ -108,11 +108,11 @@ def pack_stats(size, bad, mean, std, lo, hi, zeros, rms):
 
 def histogram(a):
     """`a`: vetor já reduzido, como o de Array.flat()."""
-    a = a[np.isfinite(a)]
+    a = a[np.isfinite(a)].astype(np.float64)
     if a.size == 0:
         return None
     lo, hi = float(a.min()), float(a.max())
-    if lo == hi:
+    if hi - lo <= 1e-9 * max(abs(lo), abs(hi)):  # valores iguais, ou quase
         pad = abs(lo) * 0.5 or 0.5
         lo, hi = lo - pad, hi + pad
     if not math.isfinite(hi - lo):

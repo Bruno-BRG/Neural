@@ -1,4 +1,7 @@
-"""Neural: veja uma rede neural por dentro, em tempo real. Aceita PyTorch e TensorFlow/Keras."""
+"""Neural: veja um modelo por dentro, em tempo real.
+
+Aceita PyTorch, TensorFlow/Keras, scikit-learn, XGBoost, LightGBM, CatBoost e qualquer função de previsão.
+"""
 
 from .knobs import Param as param
 
@@ -14,17 +17,22 @@ def _framework(model):
     if roots & {"tf_keras", "tensorflow"}:
         raise TypeError("Este modelo usa o Keras 2 ou tf.Module. O Neural precisa do Keras 3 "
                         "(TensorFlow 2.16 ou mais novo), com `import keras`.")
-    raise TypeError(f"Modelo não reconhecido: {type(model).__name__}. "
-                    "Use um torch.nn.Module ou um keras.Model.")
+    if any(hasattr(model, k) for k in ("fit", "predict", "transform")) or callable(model):
+        return "classic"
+    raise TypeError(f"Modelo não reconhecido: {type(model).__name__}. Use um torch.nn.Module, um keras.Model, "
+                    "um objeto com fit ou predict, ou uma função.")
 
 
 def watch(model, optimizer=None, **options):
     """Abre a interface e mostra o modelo por dentro, em tempo real.
 
-    `model` é um torch.nn.Module ou um keras.Model. Em Keras com `model.fit`, não é
-    preciso informar o otimizador.
+    `model` é um torch.nn.Module, um keras.Model, um modelo do scikit-learn (regressão, SVM, vizinhos,
+    árvores, grupos...), do XGBoost, LightGBM ou CatBoost, ou uma função que recebe X e devolve a
+    resposta. Em Keras com `model.fit` e nos modelos clássicos, não é preciso informar o otimizador.
 
     Opções:
+        data:         só para modelos clássicos: (X, y) de teste. A tela usa estes exemplos nas notas,
+                      no mapa e na área de teste.
         title:        nome mostrado na interface.
         labels:       nomes das classes. Ativa o painel de previsão. Com dois nomes, a rede pode
                       terminar em um só valor: a chance da segunda classe.
@@ -46,8 +54,11 @@ def watch(model, optimizer=None, **options):
 
 
 def backend(model):
-    if _framework(model) == "torch":
+    kind = _framework(model)
+    if kind == "torch":
         from .torch_watcher import TorchWatcher as Backend
+    elif kind == "classic":
+        from .classic import ClassicWatcher as Backend
     else:
         from .keras_watcher import KerasWatcher as Backend
     return Backend

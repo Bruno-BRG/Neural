@@ -9,7 +9,7 @@ import pytest
 
 pytest.importorskip("sklearn")
 from sklearn.cluster import DBSCAN, KMeans
-from sklearn.datasets import load_diabetes, load_iris, make_moons
+from sklearn.datasets import load_diabetes, load_digits, load_iris, make_moons
 from sklearn.ensemble import GradientBoostingRegressor, IsolationForest, RandomForestClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
@@ -118,6 +118,18 @@ def test_text_in_text_out(start):
     frame, details, _ = last(w)
     assert frame["prediction"][0][0] == "pos"
     assert {name for name, *_ in details["@map"]["why"]["list"]} == {"gostei", "muito"}
+
+
+def test_a_drawing_goes_to_the_model(start):
+    digits = load_digits()
+    model = SVC()
+    w = start(model)
+    w.playground(image_shape=(8, 8), samples=list(zip(digits.data / 16, digits.target)))
+    model.fit(digits.data / 16, digits.target)
+    assert w.store.playground["image"] == [1, 8, 8]
+    w._infer({"pixels": (digits.images[3] / 16).tolist()})
+    frame = last(w)[0]
+    assert frame["origin"] == "playground" and frame["nodes"]["input"]["shape"] == [1, 64]
 
 
 def test_any_function_is_a_model(start):

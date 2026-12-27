@@ -465,7 +465,7 @@ function renderPrediction() {
   const p = st.frame.prediction, info = st.frame.info, parts = st.frame.answer ?? [];
   $("prediction").hidden = (!p && !parts.length) || st.mode !== "infer";
   if ($("prediction").hidden) return;
-  const name = info?.own ? ("window" in (test.cfg ?? {}) && test.cfg.window ? "Sua janela" : "Sua entrada") : `Amostra ${info?.index}`;
+  const name = info?.own ? ("window" in (test.cfg ?? {}) && test.cfg.window ? "Sua janela" : "Sua entrada") : info?.index == null ? "Seu desenho" : `Amostra ${info.index}`;
   $("prediction").querySelector("h2").textContent = p ? "Previsão" : "Resposta";
   $("pred-input").hidden = info?.input == null; $("pred-input").textContent = info?.input ?? "";
   $("pred-top").parentElement.hidden = !p;

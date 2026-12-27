@@ -10,6 +10,7 @@ STATIC = Path(__file__).parent / "static"
 FILES = {"/": ("index.html", "text/html"),
          "/app.js": ("app.js", "text/javascript"),
          "/web.js": ("web.js", "text/javascript"),
+         "/layout.js": ("layout.js", "text/javascript"),
          "/scene.js": ("scene.js", "text/javascript"),
          "/map.js": ("map.js", "text/javascript"),
          "/charts.js": ("charts.js", "text/javascript"),

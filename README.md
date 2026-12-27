@@ -240,6 +240,17 @@ sem gradiente. Ele não altera o treino.
 
 Atalhos: `Espaço` pausa, `←` e `→` mudam o quadro, `Esc` solta a seleção.
 
+### Tamanho dos painéis
+
+- Arraste a divisória entre dois painéis para mudar a largura. Arraste a que fica embaixo do desenho para mudar a altura.
+- Arraste uma lateral até o fim para esconder. Clique na divisória para mostrar de novo.
+- Clique duas vezes em uma divisória para voltar ao padrão.
+- Clique no título de um painel lateral para recolher.
+- O botão **Painéis da tela**, no topo, mostra ou esconde cada parte e restaura o padrão.
+- No teclado, use Tab até a divisória e depois as setas. Enter esconde ou mostra a lateral.
+
+O navegador guarda a sua escolha.
+
 ## Neurônios
 
 ![Neurônios](docs/neuronios.png)

@@ -7,7 +7,7 @@ from .classic_layers import dense, numeric
 
 GRID = (56, 42)       # colunas e linhas do mapa
 POINTS = 400
-SCORED = 2000         # exemplos usados nas notas
+SCORED = 5000         # exemplos usados nas notas
 IMPORTANCE_ROWS, IMPORTANCE_INPUTS = 200, 40
 WHY_INPUTS = 200
 
@@ -34,6 +34,7 @@ class Panel:
         if test is not None:
             keep = pick(count(test[0]), SCORED)
             self.test = rows(test[0], keep), None if test[1] is None else np.asarray(rows(test[1], keep))
+        self.table = None if self.before or not layers.Table.fits(self.x) else layers.Table(self.x)
         self.space = None
         for part in (self._score, self._importance, self._map):
             try:
@@ -123,6 +124,8 @@ class Panel:
     # ---------- importância ----------
     def _raw(self, x):
         """(números, nomes, refazer): onde medir o efeito de cada entrada."""
+        if self.table:
+            return self.table.encode(x), [str(c) for c in x.columns], self.model, lambda v: self.table.decode(v, x)
         n = numeric(x)
         if n is not None and not hasattr(n, "toarray") and np.ndim(x) == 2:
             names = [str(c) for c in x.columns] if hasattr(x, "columns") else self.watcher.inputs
@@ -150,7 +153,7 @@ class Panel:
         z, names, m, back = raw
         order = np.arange(z.shape[1])
         if z.shape[1] > IMPORTANCE_INPUTS:  # só as que mais variam
-            spread = np.asarray(abs(z).mean(0)).reshape(-1) if hasattr(z, "toarray") else z.std(0)
+            spread = np.asarray(abs(z).mean(0)).reshape(-1) if hasattr(z, "toarray") else np.nanstd(z, 0)
             order = np.argsort(-spread)[:IMPORTANCE_INPUTS]
         now, rng, out = layers.scores(m, back(z)), np.random.default_rng(0), []
         full = dense(z) if hasattr(z, "toarray") else z
@@ -188,23 +191,45 @@ class Panel:
         if two:  # uma só decisão: positiva é a segunda classe
             target, effect = names_out[int(now[0, 0] > 0)], effect if now[0, 0] > 0 else -effect
         top = [i for i in np.argsort(-np.abs(effect))[:10] if effect[i] != 0]
-        return {"target": target, "base": "sem a palavra" if text else "na média",
-                "list": [[names[order[i]], None if text else num(z[0, order[i]]), float(effect[i])] for i in top]}
+        return {"target": target, "base": "sem a palavra" if text else "com o valor mais comum" if self.table else "na média",
+                "list": [[names[order[i]], None if text else self._value(order[i], z[0, order[i]]), float(effect[i])] for i in top]}
+
+    def _value(self, i, v):
+        v = self.table.text(i, v) if self.table else "vazio" if v != v else v
+        return v if isinstance(v, str) else num(v)
 
     def _mean(self, width):
+        if self.table:
+            return self.table.usual
         if getattr(self, "_means", None) is None:
             n = numeric(self.x)
             n = n if n is not None and np.ndim(self.x) == 2 else self._last(self.x)
-            self._means = None if n is None else np.asarray(n.mean(0)).reshape(-1)
+            self._means = None if n is None else np.asarray(n.mean(0) if hasattr(n, "toarray") else np.nanmean(n, 0)).reshape(-1)
         return self._means if self._means is not None and len(self._means) == width else None
 
     # ---------- mapa ----------
     def _last(self, x):
         """Os números que chegam ao modelo final."""
+        if self.table:  # o mapa usa as colunas de números
+            z = self.table.encode(x)[:, self.table.numbers]
+            return np.where(np.isnan(z), self.table.usual[self.table.numbers], z) if z.shape[1] else None
         z = numeric(layers.prepare(self.model, x))
         if z is None or z.shape[1] > 20000:
             return None
-        return dense(z) if z.shape[0] * z.shape[1] <= 2e7 else None
+        z = dense(z) if z.shape[0] * z.shape[1] <= 2e7 else None
+        if z is not None and np.isnan(z).any():  # um valor vazio fica no meio do mapa
+            if getattr(self, "_middle", None) is None:
+                self._middle = np.array([layers.middle(c) for c in z.T])
+            z = np.where(np.isnan(z), self._middle, z)
+        return z
+
+    def _back(self, z, source):
+        """Pontos do mapa como o modelo recebe. As categorias ficam no valor mais comum."""
+        if not self.table:
+            return layers.like(z, source) if hasattr(source, "columns") else z
+        full = np.repeat(self.table.usual[None], len(z), 0)
+        full[:, self.table.numbers] = z
+        return self.table.decode(full, source)
 
     def _map(self):
         m = self.final
@@ -227,7 +252,7 @@ class Panel:
             except Exception:
                 pass
         elif hasattr(self.x, "columns"):
-            names = [str(c) for c in self.x.columns]
+            names = [str(self.x.columns[i]) for i in (self.table.numbers if self.table else range(z.shape[1]))]
         names = names or self.watcher.inputs
         names = names if names and len(names) == z.shape[1] else [f"entrada {i}" for i in range(z.shape[1])]
         cut = None
@@ -249,14 +274,15 @@ class Panel:
         if self.test:
             other = self._last(self.test[0])
             test = None if other is None else self._project(other)
-        self.base["map"] = {"axes": names[:2], "cut": cut, **self._points(flat, test)}
+        self.base["map"] = {"axes": names[:2], "cut": cut, "fixed": bool(self.table),
+                            **self._points(flat, test)}
         lo, hi = np.asarray(self.base["map"]["box"])
         if not hasattr(m, "predict") and not callable(m):
             return
         gx, gy = np.meshgrid(np.linspace(lo[0], hi[0], GRID[0]), np.linspace(hi[1], lo[1], GRID[1]))
         grid = np.stack([gx.ravel(), gy.ravel()], 1) @ axes * scale + shift
         source = layers.prepare(self.model, self.x) if self.before else self.x
-        back = layers.like(grid, source) if hasattr(source, "columns") else grid
+        back = self._back(grid, source)
         classes = self.classes
         out = np.asarray(m.predict(back) if hasattr(m, "predict") else m(back))
         out = out.reshape(len(out), -1)[:, 0]
@@ -333,8 +359,7 @@ class Panel:
         pad = (hi - lo) * .06 or 1
         at = np.linspace(lo - pad, hi + pad, 200)
         source = layers.prepare(self.model, self.x) if self.before else self.x
-        value = at[:, None]
-        value = layers.like(value, source) if hasattr(source, "columns") else value
+        value = self._back(at[:, None], source)
         kept = pick(len(z), POINTS)
         if self.classes is not None:
             out = layers.scores(m, value)

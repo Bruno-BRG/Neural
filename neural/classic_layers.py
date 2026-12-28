@@ -11,6 +11,7 @@ import numpy as np
 
 MAX_UNITS = 400      # neurônios por camada; ficam os que mais pesam na primeira amostra
 MAX_TREES = 200
+MAX_ROUNDS = 64      # rodadas de um XGBoost, medidas uma a uma
 MAX_LEVELS = 8       # níveis de uma árvore
 LEVEL_UNITS = 128
 EFFECT_INPUTS = 120  # entradas medidas em um modelo desconhecido
@@ -57,6 +58,69 @@ def numeric(x):
     except (TypeError, ValueError):
         return None
     return a.reshape(len(a), -1).astype(np.float64) if a.dtype.kind in "biuf" and a.ndim >= 1 else None
+
+
+class Table:
+    """Uma tabela com categorias ou textos em colunas. Cada categoria vira um número, e volta."""
+
+    def __init__(self, x):
+        self.columns, self.kinds = list(x.columns), []
+        for c in range(len(self.columns)):
+            col = x.iloc[:, c]
+            if getattr(col.dtype, "kind", "O") in "biuf":
+                self.kinds.append(None)
+            else:
+                known = getattr(col.dtype, "categories", None)
+                self.kinds.append(list(known if known is not None else dict.fromkeys(col.dropna())))
+        self.numbers = np.array([i for i, k in enumerate(self.kinds) if k is None], int)
+        codes = self.encode(x)
+        self.usual = np.array([middle(codes[:, i]) if k is None else most_common(codes[:, i])
+                               for i, k in enumerate(self.kinds)], float)
+
+    @staticmethod
+    def fits(x):
+        return hasattr(x, "iloc") and hasattr(x, "columns") and any(
+            getattr(t, "kind", "O") not in "biuf" for t in x.dtypes)
+
+    def encode(self, x):
+        out = np.full((len(x), len(self.columns)), np.nan)
+        for i, known in enumerate(self.kinds):
+            col = x.iloc[:, i]
+            if known is None:
+                out[:, i] = np.asarray(col, float)
+            else:
+                at = {k: j for j, k in enumerate(known)}
+                out[:, i] = [at.get(v, np.nan) if v == v and v is not None else np.nan for v in col.astype(object)]
+        return out
+
+    def decode(self, codes, like):
+        """A tabela com os mesmos nomes e tipos de `like`."""
+        import pandas
+        out = {}
+        for i, known in enumerate(self.kinds):
+            v = codes[:, i]
+            if known is not None:
+                v = np.array([None if a != a else known[int(a)] for a in v], object)
+            out[i] = pandas.Series(v, dtype=like.dtypes.iloc[i] if known is not None else None)
+        out = pandas.DataFrame(out)
+        out.columns = self.columns
+        return out
+
+    def text(self, i, v):
+        """O valor como a pessoa conhece. Um número continua número."""
+        if v != v:
+            return "vazio"
+        return float(v) if self.kinds[i] is None else str(self.kinds[i][int(v)])
+
+
+def middle(v):
+    v = v[~np.isnan(v)]
+    return float(np.median(v)) if len(v) else 0.0
+
+
+def most_common(v):
+    v = v[~np.isnan(v)].astype(int)
+    return float(np.bincount(v).argmax()) if len(v) else np.nan
 
 
 def short(v):
@@ -166,6 +230,8 @@ class Reader:
             if names is None:
                 names = ([str(c) for c in x.columns] if hasattr(x, "columns")
                          else list(getattr(final, "feature_names_in_", [])) if not before else None) or None
+            if not hasattr(n, "toarray") and np.isnan(n).any():  # um valor vazio não acende
+                n = np.nan_to_num(n)
             self.data("input", "Entrada", n, [], names)
         for name, step in before:
             x = self.transform(name, step, x)
@@ -357,8 +423,13 @@ class Reader:
             if gain is not None and len(np.atleast_1d(gain)) == (src.total or 0):
                 mean = np.repeat(self.cut(gain), len(c), 0)
             margin = c.sum(1) + bias
-            layer = self.add(Layer("modelo.decisao", "Soma das árvores", margin[None], [src.id],
-                                   [Link(src.id, mean, c)], unit="decisão", info=info,
+            try:
+                link = self.rounds(m, x, c)
+            except Exception:  # uma versão do XGBoost sem estas funções
+                link = None
+            link = link or Link(src.id, mean, c)
+            layer = self.add(Layer("modelo.decisao", "Soma das árvores", margin[None], [link.source],
+                                   [link], unit="decisão", info=info,
                                    names=self.named(getattr(m, "classes_", None), len(c)) if len(c) > 1 else None,
                                    weights={"importância": np.atleast_1d(gain)} if gain is not None else {}))
             count = self.answer(m, x)[0].shape[1]
@@ -384,6 +455,34 @@ class Reader:
             self.output(m, x, [Link(src.id, w, w * src.out[0])]).weights = {"params": np.asarray(params, float)}
             return True
         return False
+
+    def rounds(self, m, x, c):
+        """As árvores do XGBoost, uma rodada por neurônio, com a parcela de cada entrada."""
+        if not hasattr(m, "get_booster") or getattr(m, "booster", None) == "dart":
+            return None
+        import xgboost
+        b, total, src = m.get_booster(), used_rounds(m), self.last
+        if total < 2:
+            return None
+        one, few = (x.iloc[:1], x.iloc[:32]) if hasattr(x, "iloc") else (x[:1], x[:32])
+        one, few = (xgboost.DMatrix(v, enable_categorical=True) for v in (one, few))
+
+        def margin(a, z):
+            out = b.predict(few, output_margin=True, iteration_range=(a, z))
+            return np.asarray(out, float).reshape(out.shape[0], -1)
+        start = margin(0, 1) + margin(1, 2) - margin(0, 2)  # o valor antes da primeira árvore
+        chosen = np.unique(np.linspace(0, total - 1, min(total, MAX_ROUNDS)).round().astype(int))
+        out = np.stack([margin(i, i + 1) - start for i in chosen], 1)  # [amostras, rodadas, respostas]
+        if out.shape[2] != len(c):
+            return None
+        col = int(c.sum(1).argmax())
+        parts = np.stack([b[int(i):int(i) + 1].predict(one, pred_contribs=True)
+                          .reshape(len(c), -1)[col, :-1] for i in chosen]).astype(float)
+        parts = self.cut(parts)
+        info = f"{len(chosen)} de {total} rodadas na tela" if len(chosen) < total else f"{total} rodadas"
+        layer = self.add(Layer("modelo.arvores", "Árvores", out[:, :, col], [src.id],
+                               [Link(src.id, np.abs(parts), parts)], [f"nº {i + 1}" for i in chosen], "rodada", info, total=total))
+        return Link(layer.id, np.ones((len(c), len(chosen))), out[0].T)
 
     def most(self, strength, limit=MAX_UNITS):
         """Os neurônios que mais pesam, na ordem original."""
@@ -765,6 +864,12 @@ def tree_path(t, x, col):
     return out
 
 
+def used_rounds(m):
+    """As rodadas que a previsão do XGBoost usa. A parada antecipada descarta as últimas."""
+    best = getattr(m, "best_iteration", None)
+    return m.get_booster().num_boosted_rounds() if best is None else int(best) + 1
+
+
 def contributions(m, x):
     """(parcelas [respostas, entradas], valor inicial, texto) de um modelo de árvores de outra biblioteca."""
     root = "xgboost" if hasattr(m, "get_booster") else type(m).__module__.split(".")[0]
@@ -774,9 +879,10 @@ def contributions(m, x):
         b = m.get_booster()
         if getattr(m, "booster", None) == "gblinear":
             return None
-        c = b.predict(xgboost.DMatrix(one, enable_categorical=True), pred_contribs=True)
+        c = b.predict(xgboost.DMatrix(one, enable_categorical=True), pred_contribs=True,
+                      iteration_range=(0, used_rounds(m)))
         c = c.reshape(-1, c.shape[-1])
-        count = b.num_boosted_rounds()
+        count = used_rounds(m)
     elif root == "lightgbm":
         c = np.asarray(dense(m.predict(one, pred_contrib=True)))
         b = getattr(m, "booster_", m)
